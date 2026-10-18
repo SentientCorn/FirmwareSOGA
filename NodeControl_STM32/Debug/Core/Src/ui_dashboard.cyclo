@@ -1,0 +1,7 @@
+../Core/Src/ui_dashboard.c:105:13:DrawPad	2
+../Core/Src/ui_dashboard.c:116:13:GetBannerStyle	8
+../Core/Src/ui_dashboard.c:158:13:DrawHorizontalBar	9
+../Core/Src/ui_dashboard.c:183:13:DrawCardFrame	1
+../Core/Src/ui_dashboard.c:190:13:SetCardBorder	2
+../Core/Src/ui_dashboard.c:198:6:UI_Dashboard_Init	1
+../Core/Src/ui_dashboard.c:236:6:UI_Dashboard_Update	70

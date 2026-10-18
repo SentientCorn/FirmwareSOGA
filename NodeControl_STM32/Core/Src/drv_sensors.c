@@ -12,6 +12,13 @@
 volatile uint32_t g_flow1_pulses = 0;
 volatile uint32_t g_flow2_pulses = 0;
 
+DosingProgress_t g_DosingProg = {
+    .is_active      = 0,
+    .fluid_type     = 0,
+    .target_liters  = 0.0f,
+    .current_liters = 0.0f
+};
+
 TankKalman_t g_TankKalman = {
     .volume_est_liters = 5.0f,
     .distance_raw_cm   = 15.0f,
@@ -29,9 +36,12 @@ static void DWT_Delay_Init(void) {
 }
 
 static void delay_us_dwt(uint32_t us) {
-    uint32_t start = DWT->CYCCNT;
-    uint32_t ticks = us * (HAL_RCC_GetHCLKFreq() / 1000000UL);
-    while ((DWT->CYCCNT - start) < ticks);
+    uint32_t start     = DWT->CYCCNT;
+    uint32_t ticks     = us * (HAL_RCC_GetHCLKFreq() / 1000000UL);
+    uint32_t max_loops = ticks + 100UL;
+    while (((DWT->CYCCNT - start) < ticks) && (--max_loops > 0UL)) {
+        __NOP();
+    }
 }
 
 static float GetFluidCalibrationFactor(FluidType_t fluid) {
@@ -137,6 +147,11 @@ bool Sensors_DoseFluid(FluidType_t fluid, float target_liters) {
     uint32_t last_pulses    = start_pulses;
     uint32_t stall_timer_ms = 0;
 
+    g_DosingProg.fluid_type     = (uint8_t)fluid;
+    g_DosingProg.target_liters  = target_liters;
+    g_DosingProg.current_liters = 0.0f;
+    g_DosingProg.is_active      = 1U;
+
     printf("[DOSING] Target %.2f L (%lu pulsa) pada fluida #%d\n",
            target_liters, target_pulses, (int)fluid);
 
@@ -145,15 +160,23 @@ bool Sensors_DoseFluid(FluidType_t fluid, float target_liters) {
         stall_timer_ms += 100;
 
         uint32_t current_pulses = *p_counter;
+        uint32_t delta_pulses   = current_pulses - start_pulses;
+        float dosed_liters      = (float)delta_pulses / k_factor;
+        if (dosed_liters > target_liters) dosed_liters = target_liters;
+        g_DosingProg.current_liters = dosed_liters;
+
         if (current_pulses > last_pulses) {
             last_pulses    = current_pulses;
             stall_timer_ms = 0; // Reset watchdog selama cairan mengalir
         } else if (stall_timer_ms >= FLOW_STALL_TIMEOUT_MS) {
+            g_DosingProg.is_active = 0U;
             printf("[ERROR] Aliran macet (Flow Timeout) pada fluida #%d!\n", (int)fluid);
             return false;
         }
     }
 
+    g_DosingProg.current_liters = target_liters;
+    g_DosingProg.is_active      = 0U;
     printf("[DOSING] Selesai menakar fluida #%d.\n", (int)fluid);
     return true;
 }

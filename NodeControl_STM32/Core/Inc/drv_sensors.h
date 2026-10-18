@@ -30,9 +30,17 @@ typedef struct {
     uint32_t last_flow2_cnt;
 } TankKalman_t;
 
+typedef struct {
+    volatile uint8_t is_active;
+    volatile uint8_t fluid_type;
+    volatile float   target_liters;
+    volatile float   current_liters;
+} DosingProgress_t;
+
 extern volatile uint32_t g_flow1_pulses;
 extern volatile uint32_t g_flow2_pulses;
-extern TankKalman_t g_TankKalman;
+extern TankKalman_t      g_TankKalman;
+extern DosingProgress_t  g_DosingProg;
 
 void Sensors_Init(void);
 void Sensors_Flow1_ISR(void);

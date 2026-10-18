@@ -1,0 +1,16 @@
+../Core/Src/drv_tft.c:117:20:TFT_Select	1
+../Core/Src/drv_tft.c:123:20:TFT_Unselect	1
+../Core/Src/drv_tft.c:127:13:TFT_WriteCmd	1
+../Core/Src/drv_tft.c:132:13:TFT_WriteData	1
+../Core/Src/drv_tft.c:137:13:TFT_WriteDataByte	1
+../Core/Src/drv_tft.c:142:13:TFT_SetAddrWindow	1
+../Core/Src/drv_tft.c:162:6:TFT_SetBacklight	1
+../Core/Src/drv_tft.c:166:6:TFT_Init	1
+../Core/Src/drv_tft.c:298:6:TFT_FillRect	9
+../Core/Src/drv_tft.c:328:6:TFT_FillScreen	1
+../Core/Src/drv_tft.c:332:6:TFT_DrawHLine	1
+../Core/Src/drv_tft.c:336:6:TFT_DrawVLine	1
+../Core/Src/drv_tft.c:340:6:TFT_DrawRect	3
+../Core/Src/drv_tft.c:348:6:TFT_DrawChar	15
+../Core/Src/drv_tft.c:389:6:TFT_DrawString	5
+../Core/Src/drv_tft.c:402:6:TFT_DrawBadge	7

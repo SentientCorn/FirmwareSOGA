@@ -35,7 +35,7 @@ Core/Src/app_rtos.o: ../Core/Src/app_rtos.c ../Core/Inc/app_rtos.h \
  ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_ll_usb.h \
  ../Drivers/STM32F4xx_HAL_Driver/Inc/stm32f4xx_hal_pcd_ex.h \
  ../Core/Inc/drv_actuator.h ../Core/Inc/drv_sensors.h \
- ../Core/Inc/ctrl_fertigation.h \
+ ../Core/Inc/ctrl_fertigation.h ../Core/Inc/ui_dashboard.h \
  ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS/cmsis_os.h \
  ../Middlewares/Third_Party/FreeRTOS/Source/include/FreeRTOS.h \
  ../Core/Inc/FreeRTOSConfig.h \
@@ -101,6 +101,7 @@ Core/Src/app_rtos.o: ../Core/Src/app_rtos.c ../Core/Inc/app_rtos.h \
 ../Core/Inc/drv_actuator.h:
 ../Core/Inc/drv_sensors.h:
 ../Core/Inc/ctrl_fertigation.h:
+../Core/Inc/ui_dashboard.h:
 ../Middlewares/Third_Party/FreeRTOS/Source/CMSIS_RTOS/cmsis_os.h:
 ../Middlewares/Third_Party/FreeRTOS/Source/include/FreeRTOS.h:
 ../Core/Inc/FreeRTOSConfig.h:

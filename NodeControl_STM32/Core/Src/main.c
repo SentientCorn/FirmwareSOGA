@@ -128,15 +128,15 @@ int main(void)
 
   /* Create the thread(s) */
   /* definition and creation of defaultTask */
-  osThreadDef(defaultTask, StartDefaultTask, osPriorityNormal, 0, 128);
+  osThreadDef(defaultTask, StartDefaultTask, osPriorityNormal, 0, 256);
   defaultTaskHandle = osThreadCreate(osThread(defaultTask), NULL);
 
   /* definition and creation of TaskTelemetry */
-  osThreadDef(TaskTelemetry, StartTaskTelemetry, osPriorityNormal, 0, 512);
+  osThreadDef(TaskTelemetry, StartTaskTelemetry, osPriorityNormal, 0, 1024);
   TaskTelemetryHandle = osThreadCreate(osThread(TaskTelemetry), NULL);
 
   /* definition and creation of TaskIrrigation */
-  osThreadDef(TaskIrrigation, StartTaskIrrigation, osPriorityNormal, 0, 512);
+  osThreadDef(TaskIrrigation, StartTaskIrrigation, osPriorityNormal, 0, 1024);
   TaskIrrigationHandle = osThreadCreate(osThread(TaskIrrigation), NULL);
 
   /* USER CODE BEGIN RTOS_THREADS */

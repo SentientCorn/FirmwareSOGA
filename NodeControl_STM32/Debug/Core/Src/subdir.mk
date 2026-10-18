@@ -9,6 +9,7 @@ C_SRCS += \
 ../Core/Src/ctrl_fertigation.c \
 ../Core/Src/drv_actuator.c \
 ../Core/Src/drv_sensors.c \
+../Core/Src/drv_tft.c \
 ../Core/Src/freertos.c \
 ../Core/Src/main.c \
 ../Core/Src/stm32f4xx_hal_msp.c \
@@ -16,13 +17,15 @@ C_SRCS += \
 ../Core/Src/stm32f4xx_it.c \
 ../Core/Src/syscalls.c \
 ../Core/Src/sysmem.c \
-../Core/Src/system_stm32f4xx.c 
+../Core/Src/system_stm32f4xx.c \
+../Core/Src/ui_dashboard.c 
 
 OBJS += \
 ./Core/Src/app_rtos.o \
 ./Core/Src/ctrl_fertigation.o \
 ./Core/Src/drv_actuator.o \
 ./Core/Src/drv_sensors.o \
+./Core/Src/drv_tft.o \
 ./Core/Src/freertos.o \
 ./Core/Src/main.o \
 ./Core/Src/stm32f4xx_hal_msp.o \
@@ -30,13 +33,15 @@ OBJS += \
 ./Core/Src/stm32f4xx_it.o \
 ./Core/Src/syscalls.o \
 ./Core/Src/sysmem.o \
-./Core/Src/system_stm32f4xx.o 
+./Core/Src/system_stm32f4xx.o \
+./Core/Src/ui_dashboard.o 
 
 C_DEPS += \
 ./Core/Src/app_rtos.d \
 ./Core/Src/ctrl_fertigation.d \
 ./Core/Src/drv_actuator.d \
 ./Core/Src/drv_sensors.d \
+./Core/Src/drv_tft.d \
 ./Core/Src/freertos.d \
 ./Core/Src/main.d \
 ./Core/Src/stm32f4xx_hal_msp.d \
@@ -44,7 +49,8 @@ C_DEPS += \
 ./Core/Src/stm32f4xx_it.d \
 ./Core/Src/syscalls.d \
 ./Core/Src/sysmem.d \
-./Core/Src/system_stm32f4xx.d 
+./Core/Src/system_stm32f4xx.d \
+./Core/Src/ui_dashboard.d 
 
 
 # Each subdirectory must supply rules for building sources it contributes
@@ -54,7 +60,7 @@ Core/Src/%.o Core/Src/%.su Core/Src/%.cyclo: ../Core/Src/%.c Core/Src/subdir.mk
 clean: clean-Core-2f-Src
 
 clean-Core-2f-Src:
-	-$(RM) ./Core/Src/app_rtos.cyclo ./Core/Src/app_rtos.d ./Core/Src/app_rtos.o ./Core/Src/app_rtos.su ./Core/Src/ctrl_fertigation.cyclo ./Core/Src/ctrl_fertigation.d ./Core/Src/ctrl_fertigation.o ./Core/Src/ctrl_fertigation.su ./Core/Src/drv_actuator.cyclo ./Core/Src/drv_actuator.d ./Core/Src/drv_actuator.o ./Core/Src/drv_actuator.su ./Core/Src/drv_sensors.cyclo ./Core/Src/drv_sensors.d ./Core/Src/drv_sensors.o ./Core/Src/drv_sensors.su ./Core/Src/freertos.cyclo ./Core/Src/freertos.d ./Core/Src/freertos.o ./Core/Src/freertos.su ./Core/Src/main.cyclo ./Core/Src/main.d ./Core/Src/main.o ./Core/Src/main.su ./Core/Src/stm32f4xx_hal_msp.cyclo ./Core/Src/stm32f4xx_hal_msp.d ./Core/Src/stm32f4xx_hal_msp.o ./Core/Src/stm32f4xx_hal_msp.su ./Core/Src/stm32f4xx_hal_timebase_tim.cyclo ./Core/Src/stm32f4xx_hal_timebase_tim.d ./Core/Src/stm32f4xx_hal_timebase_tim.o ./Core/Src/stm32f4xx_hal_timebase_tim.su ./Core/Src/stm32f4xx_it.cyclo ./Core/Src/stm32f4xx_it.d ./Core/Src/stm32f4xx_it.o ./Core/Src/stm32f4xx_it.su ./Core/Src/syscalls.cyclo ./Core/Src/syscalls.d ./Core/Src/syscalls.o ./Core/Src/syscalls.su ./Core/Src/sysmem.cyclo ./Core/Src/sysmem.d ./Core/Src/sysmem.o ./Core/Src/sysmem.su ./Core/Src/system_stm32f4xx.cyclo ./Core/Src/system_stm32f4xx.d ./Core/Src/system_stm32f4xx.o ./Core/Src/system_stm32f4xx.su
+	-$(RM) ./Core/Src/app_rtos.cyclo ./Core/Src/app_rtos.d ./Core/Src/app_rtos.o ./Core/Src/app_rtos.su ./Core/Src/ctrl_fertigation.cyclo ./Core/Src/ctrl_fertigation.d ./Core/Src/ctrl_fertigation.o ./Core/Src/ctrl_fertigation.su ./Core/Src/drv_actuator.cyclo ./Core/Src/drv_actuator.d ./Core/Src/drv_actuator.o ./Core/Src/drv_actuator.su ./Core/Src/drv_sensors.cyclo ./Core/Src/drv_sensors.d ./Core/Src/drv_sensors.o ./Core/Src/drv_sensors.su ./Core/Src/drv_tft.cyclo ./Core/Src/drv_tft.d ./Core/Src/drv_tft.o ./Core/Src/drv_tft.su ./Core/Src/freertos.cyclo ./Core/Src/freertos.d ./Core/Src/freertos.o ./Core/Src/freertos.su ./Core/Src/main.cyclo ./Core/Src/main.d ./Core/Src/main.o ./Core/Src/main.su ./Core/Src/stm32f4xx_hal_msp.cyclo ./Core/Src/stm32f4xx_hal_msp.d ./Core/Src/stm32f4xx_hal_msp.o ./Core/Src/stm32f4xx_hal_msp.su ./Core/Src/stm32f4xx_hal_timebase_tim.cyclo ./Core/Src/stm32f4xx_hal_timebase_tim.d ./Core/Src/stm32f4xx_hal_timebase_tim.o ./Core/Src/stm32f4xx_hal_timebase_tim.su ./Core/Src/stm32f4xx_it.cyclo ./Core/Src/stm32f4xx_it.d ./Core/Src/stm32f4xx_it.o ./Core/Src/stm32f4xx_it.su ./Core/Src/syscalls.cyclo ./Core/Src/syscalls.d ./Core/Src/syscalls.o ./Core/Src/syscalls.su ./Core/Src/sysmem.cyclo ./Core/Src/sysmem.d ./Core/Src/sysmem.o ./Core/Src/sysmem.su ./Core/Src/system_stm32f4xx.cyclo ./Core/Src/system_stm32f4xx.d ./Core/Src/system_stm32f4xx.o ./Core/Src/system_stm32f4xx.su ./Core/Src/ui_dashboard.cyclo ./Core/Src/ui_dashboard.d ./Core/Src/ui_dashboard.o ./Core/Src/ui_dashboard.su
 
 .PHONY: clean-Core-2f-Src
 
