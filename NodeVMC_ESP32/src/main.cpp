@@ -1,11 +1,13 @@
 #include <Arduino.h>
 #include "config.h"
+#include "runtime_config.h"
 #include "stm8_parser.h"
 #include "net_mqtt.h"
 
 static void TaskNetwork(void *pvParameters) {
     (void)pvParameters;
     for (;;) {
+        RuntimeConfig_PollSerial();
         NetMqtt_Step();
         vTaskDelay(pdMS_TO_TICKS(50));
     }
@@ -22,7 +24,7 @@ static void TaskVmcBridge(void *pvParameters) {
             Serial.printf("[VMC RX] %s\n", jsonPayload);
 
             if (NetMqtt_PublishVMC(jsonPayload)) {
-                Serial.println("[MQTT PUB] Telemetri 5 VMC terkirim!");
+                Serial.printf("[MQTT PUB] Terkirim ke %s\n", g_RuntimeCfg.topic_pub_telemetry);
             } else {
                 Serial.println("[MQTT PUB] Tertunda (Broker belum terhubung)");
             }
@@ -39,6 +41,7 @@ void setup() {
     Serial.println("   SOGA FARM - NODE VMC GATEWAY (ESP32-C3)    ");
     Serial.println("==============================================");
 
+    RuntimeConfig_Init();
     STM8Parser_Init();
     NetMqtt_Init();
 

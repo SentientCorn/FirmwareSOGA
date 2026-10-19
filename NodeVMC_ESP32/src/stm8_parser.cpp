@@ -1,5 +1,6 @@
 #include "stm8_parser.h"
 #include "config.h"
+#include "runtime_config.h"
 
 static HardwareSerial SerialSTM8(1);
 static char   s_lineBuf[160];
@@ -54,13 +55,33 @@ bool STM8Parser_Poll(VmcTelemetry_t *outData) {
                                 &r[0], &r[1], &r[2], &r[3], &r[4]);
 
             if (parsed == 10) {
-                float sum = 0.0f;
+                float   sum        = 0.0f;
+                uint8_t active_cnt = 0U;
+
                 for (int i = 0; i < 5; i++) {
-                    outData->moisture_pct[i] = (float)v[i] / 10.0f;
-                    outData->raw_adc[i]      = (uint16_t)r[i];
-                    sum += outData->moisture_pct[i];
+                    outData->raw_adc[i] = (uint16_t)r[i];
+
+                    bool is_active = (g_RuntimeCfg.probe_mask & (1U << i)) != 0U;
+                    if (is_active && g_RuntimeCfg.auto_cutout) {
+                        if (outData->raw_adc[i] <= ADC_RAW_FAULT_LOW ||
+                            outData->raw_adc[i] >= ADC_RAW_FAULT_HIGH) {
+                            is_active = false;
+                        }
+                    }
+
+                    if (is_active) {
+                        outData->probe_active[i] = 1U;
+                        outData->moisture_pct[i] = (float)v[i] / 10.0f;
+                        sum += outData->moisture_pct[i];
+                        active_cnt++;
+                    } else {
+                        outData->probe_active[i] = 0U;
+                        outData->moisture_pct[i] = 0.0f;
+                    }
                 }
-                outData->moisture_avg = sum / 5.0f;
+
+                outData->active_count = active_cnt;
+                outData->moisture_avg = (active_cnt > 0U) ? (sum / (float)active_cnt) : 0.0f;
                 outData->valid_frames = ++s_validCount;
                 outData->crc_errors   = s_errorCount;
                 return true;
@@ -78,16 +99,24 @@ bool STM8Parser_Poll(VmcTelemetry_t *outData) {
 
 void STM8Parser_BuildJSON(const VmcTelemetry_t *data, char *outJson, size_t maxLen) {
     /*
-     * Kunci "soil_moisture":[v1,v2,v3,v4,v5] sengaja disamakan persis dengan
-     * parser di STM32F401 Node Kontrol (app_rtos.c).
+     * Menyertakan "node", "target_ctrl", "vmc_slot" (1..N), "active_probes",
+     * dan "vmc_avg" (rata-rata murni dari slot yang aktif) agar NodeControl
+     * tidak terpengaruh oleh slot sensor yang dinonaktifkan.
      */
     snprintf(outJson, maxLen,
-             "{\"type\":\"telemetry\",\"node\":\"%s\","
+             "{\"type\":\"telemetry\",\"node\":\"%s\",\"target_ctrl\":\"%s\",\"vmc_slot\":%u,"
+             "\"active_probes\":[%u,%u,%u,%u,%u],\"active_cnt\":%u,"
              "\"soil_moisture\":[%.1f,%.1f,%.1f,%.1f,%.1f],"
              "\"vmc_avg\":%.1f,"
              "\"raw_adc\":[%u,%u,%u,%u,%u],"
              "\"seq\":%lu,\"crc_err\":%lu}",
-             NODE_ID,
+             g_RuntimeCfg.node_id,
+             g_RuntimeCfg.target_ctrl,
+             (unsigned int)g_RuntimeCfg.vmc_slot,
+             (unsigned int)data->probe_active[0], (unsigned int)data->probe_active[1],
+             (unsigned int)data->probe_active[2], (unsigned int)data->probe_active[3],
+             (unsigned int)data->probe_active[4],
+             (unsigned int)data->active_count,
              data->moisture_pct[0], data->moisture_pct[1],
              data->moisture_pct[2], data->moisture_pct[3], data->moisture_pct[4],
              data->moisture_avg,

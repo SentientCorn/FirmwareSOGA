@@ -3,27 +3,38 @@
 
 #include <Arduino.h>
 
-/* ================= 1. KONFIGURASI WIFI & BROKER MQTT ================ */
-#define NODE_ID                 "Soga_VMC_Node"
-#define WIFI_SSID               "tempe kanget"
-#define WIFI_PASS               "12345678"
+/* ================= 1. DEFAULT KONFIGURASI AWAL (NVS FALLBACK) ======= */
+/*
+ * Seluruh parameter di bawah ini adalah nilai default jika NVS belum pernah
+ * diisi atau setelah dilakukan perintah {"cmd":"reset_config"}.
+ * Nilai aktif saat runtime dapat diubah kapan saja tanpa flash ulang melalui:
+ *   1. USB Serial JSON CLI (115200 baud)
+ *   2. Topik MQTT "gh/<gh_id>/config/<node_id>"
+ *   3. WiFi AP Captive Portal "SOGA-CFG-<NODE_ID>" (http://192.168.4.1)
+ */
+#define DEFAULT_NODE_ID         "Soga_VMC_1"
+#define DEFAULT_GH_ID           "GH-001"
+#define DEFAULT_NODE_NUM        3
+#define DEFAULT_VMC_SLOT        1                // Nomor urut zona VMC (1..N tanpa batas)
+#define DEFAULT_TARGET_CTRL     "Soga_Tank_Node" // ID NodeControl tujuan pairing otomatis
+#define DEFAULT_PROBE_MASK      0x1F             // 0b11111 = Kelima slot probe (1..5) aktif secara default
+#define DEFAULT_AUTO_CUTOUT     0                // 1 = Otomatis abaikan probe jika ADC ekstrem (putus/konslet)
+#define ADC_RAW_FAULT_LOW       5U               // Batas bawah ADC dianggap konslet
+#define ADC_RAW_FAULT_HIGH      1020U            // Batas atas ADC dianggap kabel probe tercabut/putus
 
-#define MQTT_SERVER             "10.161.28.83"
-#define MQTT_PORT               1883
+#define DEFAULT_WIFI_SSID       "tempe kanget"
+#define DEFAULT_WIFI_PASS       "critambekyafi"
+
+#define DEFAULT_MQTT_HOST       "10.21.27.83"
+#define DEFAULT_MQTT_PORT       1883
+
 #define MQTT_BUFFER_SIZE        512
 #define MQTT_KEEPALIVE_SEC      30
 
-/*
- * Topik Publish Telemetri VMC:
- * Menggunakan "gh/GH-001/node/1/telemetry" agar otomatis diterima oleh
- * Dashboard sekaligus diteruskan oleh ESP32-C3 Node Kontrol ke STM32F401.
- */
-#define TOPIC_PUB_VMC_TELEMETRY "gh/GH-001/node/1/telemetry"
-
 /* ================= 2. KONFIGURASI PIN HARDWARE ====================== */
 #define LED_STATUS_PIN          8    // LED bawaan ESP32-C3 (Active LOW)
-#define STM8_UART_RX_PIN        9    // Terhubung ke PC6 STM8 (Soft-UART TX)
-#define STM8_UART_TX_PIN        10   // Terhubung ke PC7 STM8 (Soft-UART RX)
+#define STM8_UART_RX_PIN        4    // Terhubung ke PC6 STM8 (Soft-UART TX)
+#define STM8_UART_TX_PIN        5    // Terhubung ke PC7 STM8 (Soft-UART RX)
 #define STM8_UART_BAUD          9600 // Sesuai bit-timing TIM4 STM8
 
 #endif /* CONFIG_H */
