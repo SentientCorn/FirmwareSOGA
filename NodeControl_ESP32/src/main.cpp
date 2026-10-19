@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "config.h"
+#include "runtime_config.h"
 #include "stm32_bridge.h"
 #include "net_manager.h"
 
@@ -13,6 +14,7 @@ static void TaskNetwork(void *pvParameters) {
     Serial.printf("[RTOS] TaskNetwork aktif di Core %d\n", xPortGetCoreID());
 
     for (;;) {
+        RuntimeConfig_PollSerial();
         NetManager_Step();
         vTaskDelay(pdMS_TO_TICKS(50));
     }
@@ -58,6 +60,7 @@ void setup() {
     Serial.println("   SOGA FARM - CONTROL GATEWAY (ESP32-C3)     ");
     Serial.println("==============================================");
 
+    RuntimeConfig_Init();
     STM32Bridge_Init();
     NetManager_Init();
 
