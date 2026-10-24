@@ -21,6 +21,7 @@
  */
 
 #include "ui_dashboard.h"
+#include "soga_params.h"
 #include "drv_tft.h"
 #include "drv_actuator.h"
 #include "drv_sensors.h"
@@ -242,10 +243,10 @@ void UI_Dashboard_Update(void) {
     char buf[56];
 
     /* Nilai bersama */
-    float   thresh   = g_SysState.dynamic_sp - DEADBAND_PCT;
+    float   thresh   = g_SysState.dynamic_sp - g_Params.deadband_pct;
     int32_t thresh_i = (int32_t)(thresh + 0.5f);
     uint16_t on_cnt  = g_SysState.vmc_online_count;
-    uint8_t is_dry   = (on_cnt > 0U && g_SysState.current_moisture < thresh) ? 1U : 0U;
+    uint8_t is_dry   = (on_cnt > 0U && Fertigation_GetMoisturePV() < thresh) ? 1U : 0U;
 
     /* ====================================================================
      * 1. HEADER: MODE + JAM (tanpa detik agar layar lebih tenang)
@@ -408,10 +409,10 @@ void UI_Dashboard_Update(void) {
         const uint16_t cx = UI_CARD_X_TANK;
         const uint16_t cy = UI_CARD_Y;
 
-        float level_cm = TANK_HEIGHT_CM - g_TankKalman.distance_raw_cm;
+        float level_cm = g_Params.tank_height_cm - g_TankKalman.distance_raw_cm;
         if (level_cm < 0.0f)           level_cm = 0.0f;
-        if (level_cm > TANK_HEIGHT_CM) level_cm = TANK_HEIGHT_CM;
-        float   tank_pct_f = (level_cm / TANK_HEIGHT_CM) * 100.0f;
+        if (level_cm > g_Params.tank_height_cm) level_cm = g_Params.tank_height_cm;
+        float   tank_pct_f = (level_cm / g_Params.tank_height_cm) * 100.0f;
         int32_t pct_i      = (int32_t)(tank_pct_f + 0.5f);
         int32_t vol_i      = (int32_t)(g_TankKalman.volume_est_liters + 0.5f);
         uint8_t empty      = Sensors_IsTankEmpty() ? 1U : 0U;
@@ -510,12 +511,13 @@ void UI_Dashboard_Update(void) {
     {
         char sched[24];
         if (g_SysState.is_auto_mode) {
-            /* Pemberian nutrisi setiap menit :00 dan :30 */
-            uint8_t next_m = (sTime.Minutes < 30U) ? 30U : 0U;
-            uint8_t next_h = (sTime.Minutes < 30U)
-                           ? sTime.Hours
-                           : (uint8_t)((sTime.Hours + 1U) % 24U);
-            uint8_t rem_m  = (uint8_t)(30U - (sTime.Minutes % 30U));
+            /* Pemberian nutrisi tiap g_Params.nutrient_interval_min menit (berbasis menit-dalam-hari) */
+            uint32_t iv      = (g_Params.nutrient_interval_min < 1U) ? 30U : g_Params.nutrient_interval_min;
+            uint32_t now_min = ((uint32_t)sTime.Hours * 60U) + sTime.Minutes;
+            uint32_t nxt_min = ((now_min / iv) + 1U) * iv;
+            uint32_t rem_m   = nxt_min - now_min;
+            uint32_t next_h  = (nxt_min / 60U) % 24U;
+            uint32_t next_m  = nxt_min % 60U;
             snprintf(sched, sizeof(sched), "%02u:%02u - %2u mnt",
                      (unsigned int)next_h, (unsigned int)next_m, (unsigned int)rem_m);
         } else {

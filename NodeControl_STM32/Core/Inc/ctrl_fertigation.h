@@ -74,6 +74,8 @@ void  Fertigation_UpdateVmcNode(uint16_t node_idx, const float probes[5], float 
                                 bool has_cluster_hdr, float c_avg, float c_min,
                                 uint16_t c_cnt, uint32_t now_tick);
 void  Fertigation_RefreshClusterTimeouts(uint32_t now_tick);
+float Fertigation_GetMoisturePV(void);      /* Rata-rata atau zona terkering (g_Params.vmc_mode) */
+bool  Fertigation_HasMoistureData(void);    /* true jika minimal 1 Node VMC online */
 bool  Fertigation_RunCycle(float liter_air, float liter_nut_a, float liter_nut_b, float liter_out_irigasi);
 
 #endif /* CTRL_FERTIGATION_H */

@@ -6,6 +6,7 @@
  */
 
 #include "drv_actuator.h"
+#include "soga_params.h"
 #include "cmsis_os.h"
 
 SogaActuator_t g_Actuators = {0, 0, 0, 0, 0, 0};
@@ -50,7 +51,7 @@ void Actuator_StartMixingCirculation(void) {
     g_Actuators.rly4_irigasi  = 0;
     g_Actuators.rly5_mix_loop = 1; // Buka jalur balik ke tandon mixing
     Actuator_ApplyState(&g_Actuators);
-    osDelay(VALVE_SETTLE_DELAY_MS);
+    osDelay(g_Params.valve_settle_ms);
     g_Actuators.rly6_pump     = 1; // Nyalakan pompa setelah valve terbuka
     Actuator_ApplyState(&g_Actuators);
 }
@@ -59,7 +60,7 @@ void Actuator_StartIrrigationPump(void) {
     g_Actuators.rly5_mix_loop = 0;
     g_Actuators.rly4_irigasi  = 1; // Buka jalur distribusi irigasi
     Actuator_ApplyState(&g_Actuators);
-    osDelay(VALVE_SETTLE_DELAY_MS);
+    osDelay(g_Params.valve_settle_ms);
     g_Actuators.rly6_pump     = 1; // Nyalakan pompa setelah valve terbuka
     Actuator_ApplyState(&g_Actuators);
 }
@@ -67,7 +68,7 @@ void Actuator_StartIrrigationPump(void) {
 void Actuator_StopPumpSafe(void) {
     g_Actuators.rly6_pump = 0;     // Matikan pompa dulu
     Actuator_ApplyState(&g_Actuators);
-    osDelay(VALVE_SETTLE_DELAY_MS);
+    osDelay(g_Params.valve_settle_ms);
     g_Actuators.rly4_irigasi  = 0; // Baru tutup semua valve keluaran
     g_Actuators.rly5_mix_loop = 0;
     Actuator_ApplyState(&g_Actuators);

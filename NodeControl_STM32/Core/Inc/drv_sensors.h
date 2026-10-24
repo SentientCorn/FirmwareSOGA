@@ -46,6 +46,7 @@ void Sensors_Init(void);
 void Sensors_Flow1_ISR(void);
 void Sensors_Flow2_ISR(void);
 
+float Sensors_ReadUltrasonicRawCM(void);
 float Sensors_ReadUltrasonicCM(void);
 float Sensors_UpdateTankKalman(FluidType_t active_inlet_fluid);
 bool  Sensors_IsTankEmpty(void);

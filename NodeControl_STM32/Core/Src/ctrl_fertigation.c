@@ -6,6 +6,7 @@
  */
 
 #include "ctrl_fertigation.h"
+#include "soga_params.h"
 #include "drv_actuator.h"
 #include "drv_sensors.h"
 #include "cmsis_os.h"
@@ -43,10 +44,18 @@ void Fertigation_Init(void) {
 }
 
 float Fertigation_ComputeDynamicSP(float vpd_kpa) {
-    float sp = SP_BASE_PCT + (SP_VPD_GAIN * vpd_kpa);
-    if (sp < SP_MIN_PCT) sp = SP_MIN_PCT;
-    if (sp > SP_MAX_PCT) sp = SP_MAX_PCT;
+    float sp = g_Params.sp_base_pct + (g_Params.sp_vpd_gain * vpd_kpa);
+    if (sp < g_Params.sp_min_pct) sp = g_Params.sp_min_pct;
+    if (sp > g_Params.sp_max_pct) sp = g_Params.sp_max_pct;
     return sp;
+}
+
+float Fertigation_GetMoisturePV(void) {
+    return (g_Params.vmc_mode == 1U) ? g_SysState.min_moisture : g_SysState.current_moisture;
+}
+
+bool Fertigation_HasMoistureData(void) {
+    return (g_SysState.vmc_online_count > 0U);
 }
 
 void Fertigation_RefreshClusterTimeouts(uint32_t now_tick) {
@@ -252,9 +261,9 @@ bool Fertigation_RunCycle(float liter_air, float liter_nut_a, float liter_nut_b,
     /* 4. Sirkulasi Homogenisasi Tanpa Aduk Manual (RLY5 + Pompa RLY6) */
     if (liter_nut_a > 0.0f || liter_nut_b > 0.0f) {
         strcpy(g_SysState.status_mesin, "MIXING_CIRCULATION");
-        printf("[MIXING] Sirkulasi homogenisasi selama %lu ms...\n", MIXING_CIRC_TIME_MS);
+        printf("[MIXING] Sirkulasi homogenisasi selama %lu ms...\n", g_Params.mixing_circ_ms);
         Actuator_StartMixingCirculation();
-        osDelay(MIXING_CIRC_TIME_MS);
+        osDelay(g_Params.mixing_circ_ms);
         Actuator_StopPumpSafe();
     }
 
