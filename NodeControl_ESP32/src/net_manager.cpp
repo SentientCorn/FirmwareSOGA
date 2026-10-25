@@ -397,8 +397,17 @@ void NetManager_RouteUpstreamJSON(const char *jsonLine) {
     }
 
     const char *targetTopic = NULL;
+    char paramsTopic[96];
 
-    if (strstr(jsonLine, "\"type\":\"ack\"") != NULL ||
+    /* Balasan API parameter/kalibrasi STM32 -> gh/<gh_id>/params/<node_id> */
+    if (strstr(jsonLine, "\"type\":\"params\"") != NULL ||
+        strstr(jsonLine, "\"type\":\"params_error\"") != NULL ||
+        strstr(jsonLine, "\"type\":\"cal_result\"") != NULL) {
+        snprintf(paramsTopic, sizeof(paramsTopic), "gh/%s/params/%s",
+                 g_RuntimeCfg.gh_id, g_RuntimeCfg.node_id);
+        targetTopic = paramsTopic;
+    }
+    else if (strstr(jsonLine, "\"type\":\"ack\"") != NULL ||
         strstr(jsonLine, "\"siram_selesai\"") != NULL) {
         targetTopic = g_RuntimeCfg.topic_pub_ack;
     }
