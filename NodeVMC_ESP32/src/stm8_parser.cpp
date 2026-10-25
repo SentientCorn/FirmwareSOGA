@@ -7,6 +7,27 @@ static char   s_lineBuf[160];
 static size_t s_lineIdx = 0;
 static uint32_t s_validCount = 0;
 static uint32_t s_errorCount = 0;
+static uint16_t s_lastRaw[5] = {0};
+static bool     s_haveRaw    = false;
+
+/* % = (dry - raw) / (dry - wet) * 100, dibatasi 0..100. Mendukung sensor terbalik (dry < wet). */
+float STM8Parser_RawToPercent(uint8_t probe, uint16_t raw) {
+    if (probe > 4U) return 0.0f;
+    float dry = (float)g_RuntimeCfg.cal_dry[probe];
+    float wet = (float)g_RuntimeCfg.cal_wet[probe];
+    float den = dry - wet;
+    if (den > -1.0f && den < 1.0f) return 0.0f;   // kalibrasi tidak valid
+    float pct = ((dry - (float)raw) / den) * 100.0f;
+    if (pct < 0.0f)   pct = 0.0f;
+    if (pct > 100.0f) pct = 100.0f;
+    return pct;
+}
+
+bool STM8Parser_GetLastRaw(uint8_t probe, uint16_t *outRaw) {
+    if (probe > 4U || !s_haveRaw || !outRaw) return false;
+    *outRaw = s_lastRaw[probe];
+    return true;
+}
 
 void STM8Parser_Init(void) {
     SerialSTM8.setRxBufferSize(256);
@@ -60,6 +81,7 @@ bool STM8Parser_Poll(VmcTelemetry_t *outData) {
 
                 for (int i = 0; i < 5; i++) {
                     outData->raw_adc[i] = (uint16_t)r[i];
+                    s_lastRaw[i] = (uint16_t)r[i];
 
                     bool is_active = (g_RuntimeCfg.probe_mask & (1U << i)) != 0U;
                     if (is_active && g_RuntimeCfg.auto_cutout) {
@@ -71,7 +93,7 @@ bool STM8Parser_Poll(VmcTelemetry_t *outData) {
 
                     if (is_active) {
                         outData->probe_active[i] = 1U;
-                        outData->moisture_pct[i] = (float)v[i] / 10.0f;
+                        outData->moisture_pct[i] = STM8Parser_RawToPercent((uint8_t)i, outData->raw_adc[i]);
                         sum += outData->moisture_pct[i];
                         active_cnt++;
                     } else {
@@ -81,6 +103,7 @@ bool STM8Parser_Poll(VmcTelemetry_t *outData) {
                 }
 
                 outData->active_count = active_cnt;
+                s_haveRaw = true;
                 outData->moisture_avg = (active_cnt > 0U) ? (sum / (float)active_cnt) : 0.0f;
                 outData->valid_frames = ++s_validCount;
                 outData->crc_errors   = s_errorCount;

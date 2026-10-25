@@ -11,6 +11,8 @@ typedef struct {
     char     target_ctrl[32];   // ID NodeControl tujuan (atau "*" untuk semua kontroler di GH)
     uint8_t  probe_mask;        // Bitmask 5-bit (bit 0..4) untuk status aktif Probe 1..5 (0x01..0x1F)
     uint8_t  auto_cutout;       // 1 = Abaikan probe jika nilai ADC di luar batas wajar (putus/tercabut)
+    uint16_t cal_dry[5];        // ADC mentah saat tanah kering (0%) per probe (bisa dikalibrasi runtime)
+    uint16_t cal_wet[5];        // ADC mentah saat tanah jenuh air (100%) per probe
     char     wifi_ssid[48];
     char     wifi_pass[48];
     char     mqtt_host[48];

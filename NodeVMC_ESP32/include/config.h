@@ -19,6 +19,8 @@
 #define DEFAULT_TARGET_CTRL     "Soga_Tank_Node" // ID NodeControl tujuan pairing otomatis
 #define DEFAULT_PROBE_MASK      0x1F             // 0b11111 = Kelima slot probe (1..5) aktif secara default
 #define DEFAULT_AUTO_CUTOUT     0                // 1 = Otomatis abaikan probe jika ADC ekstrem (putus/konslet)
+#define DEFAULT_ADC_DRY         820U             // ADC kering (0%)  - sama dengan default STM8 (dapat dikalibrasi via cmd set_cal / cal_capture)
+#define DEFAULT_ADC_WET         380U             // ADC basah (100%) - sama dengan default STM8
 #define ADC_RAW_FAULT_LOW       5U               // Batas bawah ADC dianggap konslet
 #define ADC_RAW_FAULT_HIGH      1020U            // Batas atas ADC dianggap kabel probe tercabut/putus
 

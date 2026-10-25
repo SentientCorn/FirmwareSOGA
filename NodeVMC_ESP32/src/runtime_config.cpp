@@ -1,5 +1,6 @@
 #include "runtime_config.h"
 #include "config.h"
+#include "stm8_parser.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -99,6 +100,7 @@ static void LoadDefaultsToStruct(void) {
     strncpy(g_RuntimeCfg.target_ctrl, DEFAULT_TARGET_CTRL, sizeof(g_RuntimeCfg.target_ctrl) - 1);
     g_RuntimeCfg.probe_mask  = DEFAULT_PROBE_MASK;
     g_RuntimeCfg.auto_cutout = DEFAULT_AUTO_CUTOUT;
+    for (int i = 0; i < 5; i++) { g_RuntimeCfg.cal_dry[i] = DEFAULT_ADC_DRY; g_RuntimeCfg.cal_wet[i] = DEFAULT_ADC_WET; }
     strncpy(g_RuntimeCfg.wifi_ssid,   DEFAULT_WIFI_SSID,   sizeof(g_RuntimeCfg.wifi_ssid) - 1);
     strncpy(g_RuntimeCfg.wifi_pass,   DEFAULT_WIFI_PASS,   sizeof(g_RuntimeCfg.wifi_pass) - 1);
     strncpy(g_RuntimeCfg.mqtt_host,   DEFAULT_MQTT_HOST,   sizeof(g_RuntimeCfg.mqtt_host) - 1);
@@ -126,6 +128,11 @@ void RuntimeConfig_Init(void) {
         }
         g_RuntimeCfg.probe_mask  = (uint8_t)(s_prefs.getUChar("probe_mask", DEFAULT_PROBE_MASK) & 0x1FU);
         g_RuntimeCfg.auto_cutout = s_prefs.getUChar("auto_cut", DEFAULT_AUTO_CUTOUT) ? 1U : 0U;
+        for (int i = 0; i < 5; i++) {
+            char k[8];
+            snprintf(k, sizeof(k), "dry%d", i + 1); g_RuntimeCfg.cal_dry[i] = s_prefs.getUShort(k, DEFAULT_ADC_DRY);
+            snprintf(k, sizeof(k), "wet%d", i + 1); g_RuntimeCfg.cal_wet[i] = s_prefs.getUShort(k, DEFAULT_ADC_WET);
+        }
         if (s_prefs.isKey("ssid")) {
             s_prefs.getString("ssid", g_RuntimeCfg.wifi_ssid, sizeof(g_RuntimeCfg.wifi_ssid));
         }
@@ -152,6 +159,11 @@ void RuntimeConfig_Save(void) {
         s_prefs.putString("target_ctrl", g_RuntimeCfg.target_ctrl);
         s_prefs.putUChar("probe_mask",   (uint8_t)(g_RuntimeCfg.probe_mask & 0x1FU));
         s_prefs.putUChar("auto_cut",     g_RuntimeCfg.auto_cutout ? 1U : 0U);
+        for (int i = 0; i < 5; i++) {
+            char k[8];
+            snprintf(k, sizeof(k), "dry%d", i + 1); s_prefs.putUShort(k, g_RuntimeCfg.cal_dry[i]);
+            snprintf(k, sizeof(k), "wet%d", i + 1); s_prefs.putUShort(k, g_RuntimeCfg.cal_wet[i]);
+        }
         s_prefs.putString("ssid",        g_RuntimeCfg.wifi_ssid);
         s_prefs.putString("pass",        g_RuntimeCfg.wifi_pass);
         s_prefs.putString("mqtt_host",   g_RuntimeCfg.mqtt_host);
@@ -218,6 +230,91 @@ bool RuntimeConfig_ProcessJSON(const char *jsonLine, bool allowRestart) {
             ESP.restart();
         }
         return true;
+    }
+
+    /* ===== KALIBRASI SENSOR TANAH (tanpa flash ulang) =====
+     *  {"cmd":"get_cal"}
+     *  {"cmd":"set_cal","probe":0,"dry":820,"wet":380}      probe 0 = semua, 1..5 = satu probe
+     *  {"cmd":"cal_capture","probe":0,"point":"dry"}        ambil nilai ADC saat ini sebagai titik kering
+     *  {"cmd":"cal_capture","probe":0,"point":"wet"}        ambil nilai ADC saat ini sebagai titik basah
+     *  {"cmd":"reset_cal"}
+     */
+    if (strcmp(cmd, "get_cal") == 0) {
+        Serial.printf("{\"type\":\"cal_dump\",\"node\":\"%s\",\"dry\":[%u,%u,%u,%u,%u],\"wet\":[%u,%u,%u,%u,%u],\"raw\":[",
+                      g_RuntimeCfg.node_id,
+                      g_RuntimeCfg.cal_dry[0], g_RuntimeCfg.cal_dry[1], g_RuntimeCfg.cal_dry[2],
+                      g_RuntimeCfg.cal_dry[3], g_RuntimeCfg.cal_dry[4],
+                      g_RuntimeCfg.cal_wet[0], g_RuntimeCfg.cal_wet[1], g_RuntimeCfg.cal_wet[2],
+                      g_RuntimeCfg.cal_wet[3], g_RuntimeCfg.cal_wet[4]);
+        for (int i = 0; i < 5; i++) {
+            uint16_t r = 0;
+            STM8Parser_GetLastRaw((uint8_t)i, &r);
+            Serial.printf("%u%s", (unsigned int)r, (i < 4) ? "," : "");
+        }
+        Serial.print("],\"pct\":[");
+        for (int i = 0; i < 5; i++) {
+            uint16_t r = 0;
+            STM8Parser_GetLastRaw((uint8_t)i, &r);
+            Serial.printf("%.1f%s", STM8Parser_RawToPercent((uint8_t)i, r), (i < 4) ? "," : "");
+        }
+        Serial.println("]}");
+        return true;
+    }
+
+    if (strcmp(cmd, "reset_cal") == 0) {
+        for (int i = 0; i < 5; i++) { g_RuntimeCfg.cal_dry[i] = DEFAULT_ADC_DRY; g_RuntimeCfg.cal_wet[i] = DEFAULT_ADC_WET; }
+        RuntimeConfig_Save();
+        Serial.println("[CAL] Kalibrasi dikembalikan ke default.");
+        return true;
+    }
+
+    if (strcmp(cmd, "set_cal") == 0 || strcmp(cmd, "cal_capture") == 0) {
+        int probe = 0, dry = -1, wet = -1;
+        ExtractJsonInt(jsonLine, "probe", &probe);
+        if (probe < 0 || probe > 5) {
+            Serial.println("[CAL] ERROR: probe harus 0 (semua) atau 1..5");
+            return true;
+        }
+        int first = (probe == 0) ? 0 : probe - 1;
+        int last  = (probe == 0) ? 4 : probe - 1;
+
+        if (strcmp(cmd, "cal_capture") == 0) {
+            char point[8] = {0};
+            if (!ExtractJsonString(jsonLine, "point", point, sizeof(point))) {
+                Serial.println("[CAL] ERROR: sertakan \"point\":\"dry\" atau \"wet\"");
+                return true;
+            }
+            for (int i = first; i <= last; i++) {
+                uint16_t raw = 0;
+                if (!STM8Parser_GetLastRaw((uint8_t)i, &raw)) {
+                    Serial.println("[CAL] ERROR: belum ada data ADC dari STM8");
+                    return true;
+                }
+                if (strcmp(point, "dry") == 0)      g_RuntimeCfg.cal_dry[i] = raw;
+                else if (strcmp(point, "wet") == 0) g_RuntimeCfg.cal_wet[i] = raw;
+            }
+        } else {
+            bool hasDry = ExtractJsonInt(jsonLine, "dry", &dry);
+            bool hasWet = ExtractJsonInt(jsonLine, "wet", &wet);
+            if ((hasDry && (dry < 0 || dry > 1023)) || (hasWet && (wet < 0 || wet > 1023))) {
+                Serial.println("[CAL] ERROR: nilai ADC harus 0..1023");
+                return true;
+            }
+            for (int i = first; i <= last; i++) {
+                if (hasDry) g_RuntimeCfg.cal_dry[i] = (uint16_t)dry;
+                if (hasWet) g_RuntimeCfg.cal_wet[i] = (uint16_t)wet;
+            }
+        }
+
+        for (int i = first; i <= last; i++) {
+            int d = (int)g_RuntimeCfg.cal_dry[i] - (int)g_RuntimeCfg.cal_wet[i];
+            if (d > -20 && d < 20) {
+                Serial.printf("[CAL] PERINGATAN probe %d: selisih dry-wet terlalu kecil (%d)!\n", i + 1, d);
+            }
+        }
+        RuntimeConfig_Save();
+        Serial.println("[CAL] Kalibrasi tersimpan di NVS (langsung aktif, tanpa reboot).");
+        return RuntimeConfig_ProcessJSON("{\"cmd\":\"get_cal\"}", false);
     }
 
     if (strcmp(cmd, "start_portal") == 0) {

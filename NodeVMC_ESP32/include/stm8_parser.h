@@ -13,6 +13,11 @@ typedef struct {
     uint32_t crc_errors;
 } VmcTelemetry_t;
 
+/* Konversi ADC mentah -> % kelembapan memakai kalibrasi dry/wet per probe (0..4) */
+float STM8Parser_RawToPercent(uint8_t probe, uint16_t raw);
+/* Ambil nilai ADC mentah terakhir (rata-rata EMA dari STM8) untuk kalibrasi; false jika belum ada data */
+bool  STM8Parser_GetLastRaw(uint8_t probe, uint16_t *outRaw);
+
 void STM8Parser_Init(void);
 bool STM8Parser_Poll(VmcTelemetry_t *outData);
 void STM8Parser_BuildJSON(const VmcTelemetry_t *data, char *outJson, size_t maxLen);
