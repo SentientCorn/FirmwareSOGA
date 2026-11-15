@@ -11,7 +11,7 @@ static float    s_emaHum      = 70.0f;
 static uint32_t s_okCount     = 0;
 static uint32_t s_errCount    = 0;
 
-/* Menghitung SVP (kPa) dengan persamaan Tetens */
+/* Tetens equation (kPa) */
 static float ComputeSVP_kPa(float temp_c) {
     return 0.61078f * expf((17.27f * temp_c) / (temp_c + 237.3f));
 }
@@ -24,7 +24,6 @@ bool SensorVPD_Sample(VpdMetrics_t *outMetrics) {
     float rawTemp = s_dht.readTemperature();
     float rawHum  = s_dht.readHumidity();
 
-    // Validasi NaN dan rentang fisik wajar
     if (isnan(rawTemp) || isnan(rawHum) ||
         rawTemp < -10.0f || rawTemp > 70.0f ||
         rawHum  < 0.0f   || rawHum  > 100.0f) {
@@ -35,7 +34,6 @@ bool SensorVPD_Sample(VpdMetrics_t *outMetrics) {
         return false;
     }
 
-    // Exponential Moving Average (EMA: 70% nilai lama + 30% sampel baru)
     if (s_firstSample) {
         s_emaTemp     = rawTemp;
         s_emaHum      = rawHum;
@@ -62,10 +60,11 @@ bool SensorVPD_Sample(VpdMetrics_t *outMetrics) {
 
 void SensorVPD_BuildJSON(const VpdMetrics_t *m, char *outJson, size_t maxLen) {
     snprintf(outJson, maxLen,
-             "{\"type\":\"telemetry\",\"node\":\"%s\",\"target_ctrl\":\"%s\","
+             "{\"type\":\"telemetry\",\"node\":\"%s\",\"num\":%u,\"target_ctrl\":\"%s\","
              "\"temp\":%.2f,\"humidity\":%.2f,\"svp\":%.2f,\"vpd\":%.2f,"
              "\"ok\":%lu,\"err\":%lu}",
              g_RuntimeCfg.node_id,
+             (unsigned int)g_RuntimeCfg.node_num,
              g_RuntimeCfg.target_ctrl,
              m->temp_c, m->humidity_pct, m->svp_kpa, m->vpd_kpa,
              (unsigned long)m->read_ok_count,

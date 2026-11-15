@@ -121,19 +121,14 @@ bool STM8Parser_Poll(VmcTelemetry_t *outData) {
 }
 
 void STM8Parser_BuildJSON(const VmcTelemetry_t *data, char *outJson, size_t maxLen) {
-    /*
-     * Menyertakan "node", "target_ctrl", "vmc_slot" (1..N), "active_probes",
-     * dan "vmc_avg" (rata-rata murni dari slot yang aktif) agar NodeControl
-     * tidak terpengaruh oleh slot sensor yang dinonaktifkan.
-     */
+    /* Omit raw_adc agar panjang paket tetap <= 249 byte sesuai batas ESP-NOW */
     snprintf(outJson, maxLen,
-             "{\"type\":\"telemetry\",\"node\":\"%s\",\"target_ctrl\":\"%s\",\"vmc_slot\":%u,"
+             "{\"type\":\"telemetry\",\"node\":\"%s\",\"num\":%u,\"target_ctrl\":\"%s\",\"vmc_slot\":%u,"
              "\"active_probes\":[%u,%u,%u,%u,%u],\"active_cnt\":%u,"
              "\"soil_moisture\":[%.1f,%.1f,%.1f,%.1f,%.1f],"
-             "\"vmc_avg\":%.1f,"
-             "\"raw_adc\":[%u,%u,%u,%u,%u],"
-             "\"seq\":%lu,\"crc_err\":%lu}",
+             "\"vmc_avg\":%.1f,\"seq\":%lu}",
              g_RuntimeCfg.node_id,
+             (unsigned int)g_RuntimeCfg.node_num,
              g_RuntimeCfg.target_ctrl,
              (unsigned int)g_RuntimeCfg.vmc_slot,
              (unsigned int)data->probe_active[0], (unsigned int)data->probe_active[1],
@@ -143,8 +138,5 @@ void STM8Parser_BuildJSON(const VmcTelemetry_t *data, char *outJson, size_t maxL
              data->moisture_pct[0], data->moisture_pct[1],
              data->moisture_pct[2], data->moisture_pct[3], data->moisture_pct[4],
              data->moisture_avg,
-             data->raw_adc[0], data->raw_adc[1],
-             data->raw_adc[2], data->raw_adc[3], data->raw_adc[4],
-             (unsigned long)data->valid_frames,
-             (unsigned long)data->crc_errors);
+             (unsigned long)data->valid_frames);
 }

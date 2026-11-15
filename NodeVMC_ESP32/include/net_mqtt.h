@@ -5,6 +5,7 @@
 
 void NetMqtt_Init(void);
 void NetMqtt_Step(void);
+bool NetMqtt_IsConnected(void);
 bool NetMqtt_PublishVMC(const char *jsonPayload);
 
 #endif /* NET_MQTT_H */
