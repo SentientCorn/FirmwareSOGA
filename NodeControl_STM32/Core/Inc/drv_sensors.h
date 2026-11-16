@@ -1,10 +1,3 @@
-/*
- * drv_sensors.h
- *
- *  Created on: Oct 14, 2026
- *      Author: lenov
- */
-
 #ifndef INC_DRV_SENSORS_H_
 #define INC_DRV_SENSORS_H_
 
@@ -20,14 +13,40 @@ typedef enum {
     FLUID_IRRIGATION_MIX
 } FluidType_t;
 
+typedef enum {
+    DOSE_MODE_ULTRASONIC = 0,
+    DOSE_MODE_TIME,
+    DOSE_MODE_TIME_FALLBACK
+} DoseMode_t;
+
+typedef enum {
+    DOSE_END_TARGET_REACHED = 0,
+    DOSE_END_TANK_EMPTY,
+    DOSE_END_TIMEOUT,
+    DOSE_END_INVALID_RATE,
+    DOSE_END_ABORTED
+} DoseEndReason_t;
+
 typedef struct {
-    float volume_est_liters; // Estimasi volume tandon hasil Kalman (Liter)
-    float distance_raw_cm;   // Jarak mentah ultrasonik US1 (cm)
-    float p_cov;             // Error covariance Kalman
-    float q_process_noise;   // Variansi model integrasi Flow Sensor
-    float r_meas_noise;      // Variansi pengukuran Ultrasonik US1
-    uint32_t last_flow1_cnt;
-    uint32_t last_flow2_cnt;
+    uint8_t  ok;
+    uint8_t  mode;
+    uint8_t  end_reason;
+    uint32_t duration_ms;
+    float    target_liters;
+    float    est_dosed_liters;
+    float    vol_start_liters;
+    float    vol_end_liters;
+    float    dist_start_cm;
+    float    dist_end_cm;
+    float    rate_lps;
+} DoseResult_t;
+
+typedef struct {
+    float volume_est_liters;
+    float distance_raw_cm;
+    float p_cov;
+    float q_process_noise;
+    float r_meas_noise;
 } TankKalman_t;
 
 typedef struct {
@@ -37,19 +56,18 @@ typedef struct {
     volatile float   current_liters;
 } DosingProgress_t;
 
-extern volatile uint32_t g_flow1_pulses;
-extern volatile uint32_t g_flow2_pulses;
 extern TankKalman_t      g_TankKalman;
 extern DosingProgress_t  g_DosingProg;
 
 void Sensors_Init(void);
-void Sensors_Flow1_ISR(void);
-void Sensors_Flow2_ISR(void);
 
 float Sensors_ReadUltrasonicRawCM(void);
 float Sensors_ReadUltrasonicCM(void);
-float Sensors_UpdateTankKalman(FluidType_t active_inlet_fluid);
+float Sensors_UpdateTankKalman(void);
 bool  Sensors_IsTankEmpty(void);
+void  Sensors_RequestDoseAbort(void);
+void  Sensors_ClearDoseAbort(void);
+bool  Sensors_DoseFluidEx(FluidType_t fluid, float target_liters, bool force_time, DoseResult_t *out_res);
 bool  Sensors_DoseFluid(FluidType_t fluid, float target_liters);
 
 #endif /* DRV_SENSORS_H */

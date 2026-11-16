@@ -1,17 +1,8 @@
-/*
- * drv_sensors.c
- *
- *  Created on: Oct 14, 2026
- *      Author: lenov
- */
-
 #include "drv_sensors.h"
 #include "soga_params.h"
 #include "cmsis_os.h"
 #include <stdio.h>
-
-volatile uint32_t g_flow1_pulses = 0;
-volatile uint32_t g_flow2_pulses = 0;
+#include <string.h>
 
 DosingProgress_t g_DosingProg = {
     .is_active      = 0,
@@ -25,10 +16,10 @@ TankKalman_t g_TankKalman = {
     .distance_raw_cm   = 15.0f,
     .p_cov             = 1.0f,
     .q_process_noise   = 0.005f,
-    .r_meas_noise      = 0.250f,
-    .last_flow1_cnt    = 0,
-    .last_flow2_cnt    = 0
+    .r_meas_noise      = 0.250f
 };
+
+static volatile uint8_t s_doseAbort = 0U;
 
 static void DWT_Delay_Init(void) {
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
@@ -45,16 +36,6 @@ static void delay_us_dwt(uint32_t us) {
     }
 }
 
-static float GetFluidCalibrationFactor(FluidType_t fluid) {
-    switch (fluid) {
-        case FLUID_WATER:          return g_Params.k_pulse_flow1 * g_Params.rho_air;
-        case FLUID_NUTRIENT_A:     return g_Params.k_pulse_flow1 * g_Params.rho_nut_a;
-        case FLUID_NUTRIENT_B:     return g_Params.k_pulse_flow1 * g_Params.rho_nut_b;
-        case FLUID_IRRIGATION_MIX: return g_Params.k_pulse_flow2;
-        default:                   return g_Params.k_pulse_flow1;
-    }
-}
-
 void Sensors_Init(void) {
     DWT_Delay_Init();
     float d = Sensors_ReadUltrasonicCM();
@@ -64,15 +45,6 @@ void Sensors_Init(void) {
     }
 }
 
-void Sensors_Flow1_ISR(void) {
-    g_flow1_pulses++;
-}
-
-void Sensors_Flow2_ISR(void) {
-    g_flow2_pulses++;
-}
-
-/* Pembacaan mentah sensor (tanpa koreksi kalibrasi) */
 float Sensors_ReadUltrasonicRawCM(void) {
     HAL_GPIO_WritePin(US1_TRIG_GPIO_Port, US1_TRIG_Pin, GPIO_PIN_RESET);
     delay_us_dwt(2);
@@ -96,7 +68,6 @@ float Sensors_ReadUltrasonicRawCM(void) {
     return (duration_us * 0.0343f) / 2.0f;
 }
 
-/* Pembacaan terkoreksi: d = raw * us_scale + us_offset (kalibrasi runtime) */
 float Sensors_ReadUltrasonicCM(void) {
     float raw = Sensors_ReadUltrasonicRawCM();
     if (raw <= 0.0f) return raw;
@@ -104,27 +75,9 @@ float Sensors_ReadUltrasonicCM(void) {
     return (d > 0.0f) ? d : 0.1f;
 }
 
-float Sensors_UpdateTankKalman(FluidType_t active_inlet_fluid) {
-    /* 1. TAHAP PREDIKSI: Integrasi pulsa FLOW1 (Masuk) & FLOW2 (Keluar) */
-    uint32_t curr_f1 = g_flow1_pulses;
-    uint32_t curr_f2 = g_flow2_pulses;
-
-    uint32_t df1 = curr_f1 - g_TankKalman.last_flow1_cnt;
-    uint32_t df2 = curr_f2 - g_TankKalman.last_flow2_cnt;
-    g_TankKalman.last_flow1_cnt = curr_f1;
-    g_TankKalman.last_flow2_cnt = curr_f2;
-
-    float k_in   = GetFluidCalibrationFactor(active_inlet_fluid);
-    float dv_in  = (float)df1 / k_in;
-    float dv_out = (float)df2 / g_Params.k_pulse_flow2;
-
-    g_TankKalman.volume_est_liters += (dv_in - dv_out);
-    if (g_TankKalman.volume_est_liters < 0.0f) {
-        g_TankKalman.volume_est_liters = 0.0f;
-    }
+float Sensors_UpdateTankKalman(void) {
     g_TankKalman.p_cov += g_TankKalman.q_process_noise;
 
-    /* 2. TAHAP UPDATE: Koreksi dengan jarak Ultrasonik US1 */
     float dist_cm = Sensors_ReadUltrasonicCM();
     if (dist_cm > 0.0f && dist_cm <= (g_Params.tank_height_cm + 5.0f)) {
         g_TankKalman.distance_raw_cm = dist_cm;
@@ -132,7 +85,6 @@ float Sensors_UpdateTankKalman(FluidType_t active_inlet_fluid) {
         if (level_cm < 0.0f) level_cm = 0.0f;
 
         float vol_meas_liters = (level_cm * g_Params.tank_area_cm2) / 1000.0f;
-
         float kalman_gain = g_TankKalman.p_cov / (g_TankKalman.p_cov + g_TankKalman.r_meas_noise);
         g_TankKalman.volume_est_liters += kalman_gain * (vol_meas_liters - g_TankKalman.volume_est_liters);
         g_TankKalman.p_cov = (1.0f - kalman_gain) * g_TankKalman.p_cov;
@@ -146,47 +98,179 @@ bool Sensors_IsTankEmpty(void) {
     return (g_TankKalman.volume_est_liters <= min_safe_vol);
 }
 
-bool Sensors_DoseFluid(FluidType_t fluid, float target_liters) {
-    if (target_liters <= 0.0f) return true;
+void Sensors_RequestDoseAbort(void) {
+    s_doseAbort = 1U;
+}
 
-    volatile uint32_t *p_counter = (fluid == FLUID_IRRIGATION_MIX) ? &g_flow2_pulses : &g_flow1_pulses;
-    float k_factor = GetFluidCalibrationFactor(fluid);
-    uint32_t target_pulses = (uint32_t)(target_liters * k_factor);
+void Sensors_ClearDoseAbort(void) {
+    s_doseAbort = 0U;
+}
 
-    uint32_t start_pulses   = *p_counter;
-    uint32_t last_pulses    = start_pulses;
-    uint32_t stall_timer_ms = 0;
+static float GetFluidRateLps(FluidType_t fluid) {
+    switch (fluid) {
+        case FLUID_WATER:          return g_Params.rate_air_lps;
+        case FLUID_NUTRIENT_A:     return g_Params.rate_nut_a_lps;
+        case FLUID_NUTRIENT_B:     return g_Params.rate_nut_b_lps;
+        case FLUID_IRRIGATION_MIX: return g_Params.rate_out_lps;
+        default:                   return g_Params.rate_out_lps;
+    }
+}
+
+static bool DoseByTime(float target_liters, float rate_lps, DoseResult_t *res) {
+    if (rate_lps <= 0.0001f) {
+        if (res != NULL) {
+            res->ok               = 0U;
+            res->end_reason       = DOSE_END_INVALID_RATE;
+            res->duration_ms      = 0UL;
+            res->est_dosed_liters = 0.0f;
+            res->vol_end_liters   = g_TankKalman.volume_est_liters;
+            res->dist_end_cm      = g_TankKalman.distance_raw_cm;
+        }
+        g_DosingProg.is_active = 0U;
+        return false;
+    }
+
+    uint32_t t_start    = osKernelSysTick();
+    uint32_t total_ms   = (uint32_t)((target_liters / rate_lps) * 1000.0f + 0.5f);
+    uint32_t elapsed_ms = 0U;
+    bool     aborted    = false;
+
+    while (elapsed_ms < total_ms) {
+        if (s_doseAbort) {
+            aborted = true;
+            break;
+        }
+        uint32_t step = (total_ms - elapsed_ms >= 100U) ? 100U : (total_ms - elapsed_ms);
+        osDelay(step);
+        elapsed_ms += step;
+
+        if (s_doseAbort) {
+            aborted = true;
+            break;
+        }
+
+        float dosed = ((float)elapsed_ms / 1000.0f) * rate_lps;
+        if (dosed > target_liters) dosed = target_liters;
+        g_DosingProg.current_liters = dosed;
+    }
+
+    uint32_t dur = osKernelSysTick() - t_start;
+    Sensors_UpdateTankKalman();
+
+    float est_dosed = aborted ? (((float)dur / 1000.0f) * rate_lps) : target_liters;
+    g_DosingProg.current_liters = est_dosed;
+    g_DosingProg.is_active      = 0U;
+
+    if (res != NULL) {
+        res->ok               = aborted ? 0U : 1U;
+        res->end_reason       = aborted ? DOSE_END_ABORTED : DOSE_END_TARGET_REACHED;
+        res->duration_ms      = dur;
+        res->est_dosed_liters = est_dosed;
+        res->vol_end_liters   = g_TankKalman.volume_est_liters;
+        res->dist_end_cm      = g_TankKalman.distance_raw_cm;
+    }
+    return !aborted;
+}
+
+bool Sensors_DoseFluidEx(FluidType_t fluid, float target_liters, bool force_time, DoseResult_t *out_res) {
+    DoseResult_t local;
+    memset(&local, 0, sizeof(local));
+    local.target_liters    = target_liters;
+    local.rate_lps         = GetFluidRateLps(fluid);
+    local.vol_start_liters = Sensors_UpdateTankKalman();
+    local.dist_start_cm    = g_TankKalman.distance_raw_cm;
+
+    if (target_liters <= 0.0f) {
+        local.ok             = 1U;
+        local.end_reason     = DOSE_END_TARGET_REACHED;
+        local.vol_end_liters = local.vol_start_liters;
+        local.dist_end_cm    = local.dist_start_cm;
+        if (out_res != NULL) *out_res = local;
+        return true;
+    }
 
     g_DosingProg.fluid_type     = (uint8_t)fluid;
     g_DosingProg.target_liters  = target_liters;
     g_DosingProg.current_liters = 0.0f;
     g_DosingProg.is_active      = 1U;
 
-    printf("[DOSING] Target %.2f L (%lu pulsa) pada fluida #%d\n",
-           target_liters, target_pulses, (int)fluid);
+    if (fluid == FLUID_NUTRIENT_A || fluid == FLUID_NUTRIENT_B || force_time) {
+        local.mode = DOSE_MODE_TIME;
+        bool ok = DoseByTime(target_liters, local.rate_lps, &local);
+        if (out_res != NULL) *out_res = local;
+        return ok;
+    }
 
-    while ((*p_counter - start_pulses) < target_pulses) {
+    /* Cek ketersediaan pembacaan ultrasonik sebelum memilih mode takar tandon */
+    float probe_cm = Sensors_ReadUltrasonicCM();
+    if (probe_cm <= 0.0f || g_TankKalman.distance_raw_cm <= 0.0f) {
+        local.mode = DOSE_MODE_TIME_FALLBACK;
+        bool ok = DoseByTime(target_liters, local.rate_lps, &local);
+        if (out_res != NULL) *out_res = local;
+        return ok;
+    }
+
+    local.mode             = DOSE_MODE_ULTRASONIC;
+    float start_vol        = Sensors_UpdateTankKalman();
+    local.vol_start_liters = start_vol;
+    local.dist_start_cm    = g_TankKalman.distance_raw_cm;
+
+    uint32_t t_start    = osKernelSysTick();
+    uint32_t elapsed_ms = 0U;
+    float    delta      = 0.0f;
+    bool     ok         = true;
+
+    for (;;) {
+        if (s_doseAbort) {
+            ok = false;
+            local.end_reason = DOSE_END_ABORTED;
+            break;
+        }
         osDelay(100);
-        stall_timer_ms += 100;
+        elapsed_ms += 100U;
 
-        uint32_t current_pulses = *p_counter;
-        uint32_t delta_pulses   = current_pulses - start_pulses;
-        float dosed_liters      = (float)delta_pulses / k_factor;
-        if (dosed_liters > target_liters) dosed_liters = target_liters;
-        g_DosingProg.current_liters = dosed_liters;
+        if (s_doseAbort) {
+            ok = false;
+            local.end_reason = DOSE_END_ABORTED;
+            break;
+        }
 
-        if (current_pulses > last_pulses) {
-            last_pulses    = current_pulses;
-            stall_timer_ms = 0; // Reset watchdog selama cairan mengalir
-        } else if (stall_timer_ms >= g_Params.flow_stall_ms) {
-            g_DosingProg.is_active = 0U;
-            printf("[ERROR] Aliran macet (Flow Timeout) pada fluida #%d!\n", (int)fluid);
-            return false;
+        float vol_now = Sensors_UpdateTankKalman();
+        delta = (fluid == FLUID_WATER) ? (vol_now - start_vol) : (start_vol - vol_now);
+        if (delta < 0.0f) delta = 0.0f;
+        g_DosingProg.current_liters = (delta > target_liters) ? target_liters : delta;
+
+        if (delta >= target_liters) {
+            local.end_reason = DOSE_END_TARGET_REACHED;
+            ok = true;
+            break;
+        }
+        if (fluid == FLUID_IRRIGATION_MIX && Sensors_IsTankEmpty()) {
+            local.end_reason = DOSE_END_TANK_EMPTY;
+            ok = true;
+            break;
+        }
+        if (elapsed_ms >= g_Params.dose_timeout_ms) {
+            local.end_reason = DOSE_END_TIMEOUT;
+            ok = false;
+            printf("[ERROR] Timeout penakaran fluida #%d\n", (int)fluid);
+            break;
         }
     }
 
-    g_DosingProg.current_liters = target_liters;
+    local.ok               = ok ? 1U : 0U;
+    local.duration_ms      = osKernelSysTick() - t_start;
+    local.est_dosed_liters = delta;
+    local.vol_end_liters   = g_TankKalman.volume_est_liters;
+    local.dist_end_cm      = g_TankKalman.distance_raw_cm;
+
+    g_DosingProg.current_liters = ok ? target_liters : delta;
     g_DosingProg.is_active      = 0U;
-    printf("[DOSING] Selesai menakar fluida #%d.\n", (int)fluid);
-    return true;
+
+    if (out_res != NULL) *out_res = local;
+    return ok;
+}
+
+bool Sensors_DoseFluid(FluidType_t fluid, float target_liters) {
+    return Sensors_DoseFluidEx(fluid, target_liters, false, NULL);
 }

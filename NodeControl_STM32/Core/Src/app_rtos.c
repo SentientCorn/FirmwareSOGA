@@ -1,10 +1,3 @@
-/*
- * app_rtos.c
- *
- *  Created on: Oct 14, 2026
- *      Author: lenov
- */
-
 #include "app_rtos.h"
 #include "soga_params.h"
 #include "drv_actuator.h"
@@ -16,7 +9,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Handle dari main.c hasil generate .ioc */
 extern UART_HandleTypeDef huart2;
 extern RTC_HandleTypeDef  hrtc;
 extern osThreadId         TaskTelemetryHandle;
@@ -27,11 +19,19 @@ static char              s_rxIsrBuf[512];
 static char              s_rxReadyBuf[512];
 static volatile uint16_t s_rxIndex = 0;
 
-/* Buffer statis di .bss agar tidak membebani stack FreeRTOS TaskTelemetry */
 static char s_ctrlStateBuf[256];
 static char s_jsonTxBuffer[384];
 
-/* Redirect printf ke USB Type-C Virtual COM Port (aman sebelum/sesudah scheduler aktif) */
+typedef struct {
+    volatile uint8_t pending;
+    FluidType_t      fluid;
+    float            target_liters;
+    uint8_t          force_time;
+    char             jalur[12];
+} DoseTestReq_t;
+
+static DoseTestReq_t s_doseTestReq = {0};
+
 int _write(int file, char *ptr, int len) {
     (void)file;
     if (xTaskGetSchedulerState() == taskSCHEDULER_RUNNING) {
@@ -41,7 +41,6 @@ int _write(int file, char *ptr, int len) {
     return len;
 }
 
-/* Helper mencari nilai kunci JSON yang toleran terhadap spasi setelah titik dua ':' */
 const char *Json_FindValuePtr(const char *json, const char *key) {
     if (!json || !key) return NULL;
     char pattern[40];
@@ -51,7 +50,6 @@ const char *Json_FindValuePtr(const char *json, const char *key) {
     if (p) {
         p += strlen(pattern);
     } else {
-        /* Fallback jika key dikirim tanpa tanda kutip, pastikan bukan prefix dari key lain */
         size_t klen = strlen(key);
         const char *scan = json;
         while ((scan = strstr(scan, key)) != NULL) {
@@ -117,10 +115,15 @@ bool Json_ParseString(const char *json, const char *key, char *out, size_t max_l
     return true;
 }
 
-/* Kirim satu baris JSON ke ESP32 (USART2). Dipakai oleh API parameter & kalibrasi. */
 void App_SendLine(const char *line) {
     if (!line) return;
-    HAL_UART_Transmit(&huart2, (uint8_t *)line, strlen(line), 200);
+    uint16_t len = (uint16_t)strlen(line);
+    for (int attempt = 0; attempt < 5; attempt++) {
+        if (HAL_UART_Transmit(&huart2, (uint8_t *)line, len, 200) == HAL_OK) {
+            break;
+        }
+        osDelay(10);
+    }
     printf("[TX] %s", line);
 }
 
@@ -135,7 +138,6 @@ static void Report_ControlState(float vpd, float sp, float pv, float error, cons
     HAL_UART_Transmit(&huart2, (uint8_t *)s_ctrlStateBuf, strlen(s_ctrlStateBuf), 100);
 }
 
-/* Menentukan nomor index node (1..N) dari "c_idx", "vmc_slot", atau akhiran nama "node" */
 static uint16_t Parse_NodeIndex(const char *json) {
     int idx = 0;
     if (Json_ParseInt(json, "c_idx", &idx) && idx >= 1) {
@@ -166,7 +168,6 @@ static uint16_t Parse_NodeIndex(const char *json) {
     return 1U;
 }
 
-/* Helper untuk mem-parsing paket Node VPD (1..N) beserta ringkasan cluster c_vpd */
 static bool Parse_VpdPacket(const char *json) {
     float vpd = g_SysState.current_vpd;
     if (!Json_ParseFloat(json, "vpd", &vpd)) return false;
@@ -194,7 +195,6 @@ static bool Parse_VpdPacket(const char *json) {
     return true;
 }
 
-/* Helper untuk mem-parsing paket 5 sensor Node VMC (1..N) beserta ringkasan cluster c_vmc_avg */
 static bool Parse_SoilMoisturePacket(const char *json) {
     const char *p = Json_FindValuePtr(json, "soil_moisture");
     if (!p || *p != '[') return false;
@@ -210,7 +210,6 @@ static bool Parse_SoilMoisturePacket(const char *json) {
                        &v[0], &v[1], &v[2], &v[3], &v[4]);
     if (count <= 0) return false;
 
-    /* Utamakan field "vmc_avg" yang sudah dihitung murni dari slot probe aktif oleh NodeVMC */
     float node_avg = 0.0f;
     if (!Json_ParseFloat(json, "vmc_avg", &node_avg)) {
         int act[5] = {1, 1, 1, 1, 1};
@@ -247,15 +246,104 @@ static bool Parse_SoilMoisturePacket(const char *json) {
     return true;
 }
 
+static bool Handle_TestDoseCmd(const char *json) {
+    char cmd[20] = {0};
+    if (!Json_ParseString(json, "cmd", cmd, sizeof(cmd))) {
+        return false;
+    }
+
+    if (strcmp(cmd, "stop_test") == 0) {
+        Sensors_RequestDoseAbort();
+        s_doseTestReq.pending = 0U;
+        App_SendLine("{\"type\":\"dose_test\",\"event\":\"aborted\",\"cmd\":\"stop_test\",\"ok\":1}\n");
+        return true;
+    }
+
+    if (strcmp(cmd, "test_dose") != 0) {
+        return false;
+    }
+
+    char jalur_in[16] = {0};
+    if (!Json_ParseString(json, "jalur", jalur_in, sizeof(jalur_in))) {
+        App_SendLine("{\"type\":\"dose_test\",\"event\":\"error\",\"ok\":0,\"note\":\"jalur wajib air/nut_a/nut_b/out\"}\n");
+        return true;
+    }
+
+    FluidType_t fluid;
+    const char *jalur_norm = NULL;
+    if (strcmp(jalur_in, "air") == 0) {
+        fluid = FLUID_WATER;
+        jalur_norm = "air";
+    } else if (strcmp(jalur_in, "nut_a") == 0 || strcmp(jalur_in, "a") == 0) {
+        fluid = FLUID_NUTRIENT_A;
+        jalur_norm = "nut_a";
+    } else if (strcmp(jalur_in, "nut_b") == 0 || strcmp(jalur_in, "b") == 0) {
+        fluid = FLUID_NUTRIENT_B;
+        jalur_norm = "nut_b";
+    } else if (strcmp(jalur_in, "out") == 0 || strcmp(jalur_in, "irigasi") == 0) {
+        fluid = FLUID_IRRIGATION_MIX;
+        jalur_norm = "out";
+    } else {
+        App_SendLine("{\"type\":\"dose_test\",\"event\":\"error\",\"ok\":0,\"note\":\"jalur wajib air/nut_a/nut_b/out\"}\n");
+        return true;
+    }
+
+    float target_ml = 0.0f;
+    float liters    = 0.0f;
+    if (Json_ParseFloat(json, "target_ml", &target_ml)) {
+        liters = target_ml / 1000.0f;
+    } else {
+        float target_l = 0.0f;
+        if (Json_ParseFloat(json, "target_l", &target_l)) {
+            liters = target_l;
+        }
+    }
+
+    if (!(liters >= 0.001f && liters <= 50.0f)) {
+        App_SendLine("{\"type\":\"dose_test\",\"event\":\"error\",\"ok\":0,\"note\":\"target_ml wajib 1..50000\"}\n");
+        return true;
+    }
+
+    char mode_in[16] = {0};
+    uint8_t force_time = 0U;
+    if (Json_ParseString(json, "mode", mode_in, sizeof(mode_in)) && strcmp(mode_in, "time") == 0) {
+        force_time = 1U;
+    }
+
+    bool is_idle = !s_doseTestReq.pending && !g_DosingProg.is_active &&
+                   (strcmp(g_SysState.status_mesin, "STANDBY") == 0 ||
+                    strcmp(g_SysState.status_mesin, "WAIT_ABSORPTION") == 0 ||
+                    strcmp(g_SysState.status_mesin, "FAULT_TANK_EMPTY") == 0);
+    if (!is_idle) {
+        App_SendLine("{\"type\":\"dose_test\",\"event\":\"error\",\"ok\":0,\"note\":\"mesin sibuk\"}\n");
+        return true;
+    }
+
+    s_doseTestReq.fluid         = fluid;
+    s_doseTestReq.target_liters = liters;
+    s_doseTestReq.force_time    = force_time;
+    strncpy(s_doseTestReq.jalur, jalur_norm, sizeof(s_doseTestReq.jalur) - 1U);
+    s_doseTestReq.jalur[sizeof(s_doseTestReq.jalur) - 1U] = '\0';
+    s_doseTestReq.pending = 1U;
+
+    static char startMsg[160];
+    snprintf(startMsg, sizeof(startMsg),
+             "{\"type\":\"dose_test\",\"event\":\"started\",\"jalur\":\"%s\",\"target_ml\":%.1f,\"mode_req\":\"%s\"}\n",
+             s_doseTestReq.jalur, liters * 1000.0f, force_time ? "time" : "auto");
+    App_SendLine(startMsg);
+    return true;
+}
+
 static void Process_InboundJSON(const char *json) {
     g_SysState.rx_packet_count++;
 
-    /* 0. API parameter & kalibrasi runtime (get_params, set_param, cal_flow, cal_us, ...) */
     if (Params_HandleCommand(json)) {
         return;
     }
+    if (Handle_TestDoseCmd(json)) {
+        return;
+    }
 
-    /* 1. Sinkronisasi RTC dari ESP32-C3 */
     if (strstr(json, "sync_rtc") != NULL) {
         int jam = 0, menit = 0, detik = 0;
         Json_ParseInt(json, "h", &jam);
@@ -268,17 +356,16 @@ static void Process_InboundJSON(const char *json) {
         sTime.Seconds    = (uint8_t)detik;
         sTime.TimeFormat = RTC_HOURFORMAT_24;
         HAL_RTC_SetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
-        printf("[RTC] Sync sukses -> %02d:%02d:%02d\n", jam, menit, detik);
+        printf("[RTC] Sync -> %02d:%02d:%02d\n", jam, menit, detik);
     }
 
-    /* 2. Baca Data Cluster Iklim Mikro (1..N Node VPD) & Cluster Tanah (1..N Node VMC) */
     bool got_vpd  = Parse_VpdPacket(json);
     bool got_soil = Parse_SoilMoisturePacket(json);
 
     if (got_vpd || got_soil) {
         g_SysState.dynamic_sp = Fertigation_ComputeDynamicSP(g_SysState.current_vpd);
         float pv_moist = Fertigation_GetMoisturePV();
-        float error = g_SysState.dynamic_sp - pv_moist;
+        float error    = g_SysState.dynamic_sp - pv_moist;
         const char *action = "idle";
 
         if (g_SysState.latch_dosing_event) {
@@ -299,28 +386,25 @@ static void Process_InboundJSON(const char *json) {
                             pv_moist, error, action);
     }
 
-    /* 3. Update Resep Dinamis (Jika dikirim dari Dashboard) */
-    /* (divalidasi 0..batas; tidak disimpan ke Flash kecuali via {"cmd":"set_param",...,"save":1}) */
     Params_ApplyJson(json, PGRP_RECIPE);
 
-    /* 4. Perintah Eksekusi Manual & Pergantian Mode (toleran spasi: "siram":1 atau "siram": 1) */
     int cmd_val = 0;
     if (Json_ParseInt(json, "siram", &cmd_val) && cmd_val == 1) {
         g_SysState.flag_manual_air = 1;
-        printf("[CMD] Trigger Manual Siram Air diterima!\n");
+        printf("[CMD] Manual siram air.\n");
     }
     if (Json_ParseInt(json, "siram_nutrisi", &cmd_val) && cmd_val == 1) {
         g_SysState.flag_manual_nutrisi = 1;
-        printf("[CMD] Trigger Manual Siram Nutrisi diterima!\n");
+        printf("[CMD] Manual siram nutrisi.\n");
     }
     if (Json_ParseInt(json, "auto_mode", &cmd_val)) {
         g_SysState.is_auto_mode = (cmd_val != 0) ? 1U : 0U;
-        printf("[MODE] Beralih ke %s\n", g_SysState.is_auto_mode ? "OTOMATIS" : "MANUAL");
+        printf("[MODE] %s\n", g_SysState.is_auto_mode ? "OTOMATIS" : "MANUAL");
     }
 }
 
 void App_System_Init(void) {
-    Params_Init();              /* Muat parameter dari Flash (atau default) SEBELUM driver lain */
+    Params_Init();
     Actuator_Init();
     Sensors_Init();
     Fertigation_Init();
@@ -333,10 +417,8 @@ void App_TaskTelemetry_Run(void) {
     uint32_t last_ui_time = osKernelSysTick();
 
     HAL_UART_Receive_IT(&huart2, &s_rxByte, 1);
-    printf("[SYSTEM] TaskTelemetry Siap di USART2!\n");
 
     for (;;) {
-        /* Pastikan interrupt RX USART2 selalu aktif (auto-recovery jika sempat terkunci saat TX) */
         if (huart2.RxState == HAL_UART_STATE_READY) {
             __HAL_UART_CLEAR_OREFLAG(&huart2);
             huart2.Lock = HAL_UNLOCKED;
@@ -348,7 +430,6 @@ void App_TaskTelemetry_Run(void) {
             Process_InboundJSON(s_rxReadyBuf);
         }
 
-        /* Evaluasi timeout cluster VPD/VMC & refresh diferensial HMI TFT tiap 250 ms */
         if ((osKernelSysTick() - last_ui_time) >= 250U) {
             Fertigation_RefreshClusterTimeouts(osKernelSysTick());
             UI_Dashboard_Update();
@@ -356,7 +437,7 @@ void App_TaskTelemetry_Run(void) {
         }
 
         if ((osKernelSysTick() - last_tx_time) >= 5000U) {
-            float vol_kalman = Sensors_UpdateTankKalman(FLUID_WATER);
+            float vol_kalman = Sensors_UpdateTankKalman();
             uint32_t uptime  = osKernelSysTick() / 1000;
             uint32_t heap    = xPortGetFreeHeapSize();
 
@@ -381,7 +462,6 @@ void App_TaskTelemetry_Run(void) {
     }
 }
 
-/* Penahan coba-ulang otomatis setelah FAULT (mencegah relay on/off berulang tiap detik) */
 static uint8_t  s_faultBlockActive = 0;
 static uint32_t s_faultBlockUntil  = 0;
 
@@ -389,7 +469,7 @@ static bool Fault_InCooldown(void) {
     if (!s_faultBlockActive) return false;
     if ((int32_t)(s_faultBlockUntil - osKernelSysTick()) > 0) return true;
     s_faultBlockActive = 0;
-    if (strcmp(g_SysState.status_mesin, "FAULT_FLOW_OR_EMPTY") == 0) {
+    if (strcmp(g_SysState.status_mesin, "FAULT_TANK_EMPTY") == 0) {
         strcpy(g_SysState.status_mesin, "STANDBY");
     }
     return false;
@@ -398,13 +478,106 @@ static bool Fault_InCooldown(void) {
 static void Fault_StartCooldown(void) {
     s_faultBlockActive = 1;
     s_faultBlockUntil  = osKernelSysTick() + (g_Params.fault_retry_s * 1000UL);
-    printf("[SAFETY] Siklus otomatis ditahan %lu detik setelah FAULT.\n", (unsigned long)g_Params.fault_retry_s);
+}
+
+static const char *DoseModeStr(uint8_t mode) {
+    switch (mode) {
+        case DOSE_MODE_TIME:          return "time";
+        case DOSE_MODE_TIME_FALLBACK: return "time_fallback";
+        default:                      return "ultrasonic";
+    }
+}
+
+static const char *DoseEndStr(uint8_t reason) {
+    switch (reason) {
+        case DOSE_END_TARGET_REACHED: return "target";
+        case DOSE_END_TANK_EMPTY:     return "tank_empty";
+        case DOSE_END_TIMEOUT:        return "timeout";
+        case DOSE_END_INVALID_RATE:   return "invalid_rate";
+        case DOSE_END_ABORTED:        return "aborted";
+        default:                      return "unknown";
+    }
+}
+
+static void Run_DoseTest(const DoseTestReq_t *req) {
+    DoseResult_t res;
+    memset(&res, 0, sizeof(res));
+    bool force_time = (req->force_time != 0U);
+
+    Sensors_ClearDoseAbort();
+    Actuator_SetRGB(0, 0, 1);
+
+    switch (req->fluid) {
+        case FLUID_WATER:
+            strcpy(g_SysState.status_mesin, "TEST_DOSE_AIR");
+            Actuator_SetInletValve(1, 0, 0);
+            Sensors_DoseFluidEx(FLUID_WATER, req->target_liters, force_time, &res);
+            Actuator_SetInletValve(0, 0, 0);
+            break;
+
+        case FLUID_NUTRIENT_A:
+            strcpy(g_SysState.status_mesin, "TEST_DOSE_NUT_A");
+            Actuator_SetInletValve(0, 1, 0);
+            Sensors_DoseFluidEx(FLUID_NUTRIENT_A, req->target_liters, force_time, &res);
+            Actuator_SetInletValve(0, 0, 0);
+            break;
+
+        case FLUID_NUTRIENT_B:
+            strcpy(g_SysState.status_mesin, "TEST_DOSE_NUT_B");
+            Actuator_SetInletValve(0, 0, 1);
+            Sensors_DoseFluidEx(FLUID_NUTRIENT_B, req->target_liters, force_time, &res);
+            Actuator_SetInletValve(0, 0, 0);
+            break;
+
+        case FLUID_IRRIGATION_MIX:
+        default:
+            Sensors_UpdateTankKalman();
+            if (!force_time && Sensors_IsTankEmpty()) {
+                res.ok               = 0U;
+                res.mode             = DOSE_MODE_ULTRASONIC;
+                res.end_reason       = DOSE_END_TANK_EMPTY;
+                res.target_liters    = req->target_liters;
+                res.rate_lps         = g_Params.rate_out_lps;
+                res.vol_start_liters = g_TankKalman.volume_est_liters;
+                res.vol_end_liters   = g_TankKalman.volume_est_liters;
+                res.dist_start_cm    = g_TankKalman.distance_raw_cm;
+                res.dist_end_cm      = g_TankKalman.distance_raw_cm;
+            } else {
+                strcpy(g_SysState.status_mesin, "TEST_DOSE_OUT");
+                Actuator_StartIrrigationPump();
+                Sensors_DoseFluidEx(FLUID_IRRIGATION_MIX, req->target_liters, force_time, &res);
+                Actuator_StopPumpSafe();
+            }
+            break;
+    }
+
+    res.vol_end_liters = Sensors_UpdateTankKalman();
+    res.dist_end_cm    = g_TankKalman.distance_raw_cm;
+
+    strcpy(g_SysState.status_mesin, "STANDBY");
+    Actuator_SetRGB(0, 1, 0);
+
+    static char doneMsg[320];
+    snprintf(doneMsg, sizeof(doneMsg),
+             "{\"type\":\"dose_test\",\"event\":\"done\",\"ok\":%d,\"jalur\":\"%s\",\"mode\":\"%s\","
+             "\"end\":\"%s\",\"target_ml\":%.1f,\"est_ml\":%.1f,\"dur_ms\":%lu,\"rate_lps\":%.4f,"
+             "\"vol_start_l\":%.3f,\"vol_end_l\":%.3f,\"dist_start_cm\":%.1f,\"dist_end_cm\":%.1f}\n",
+             res.ok ? 1 : 0, req->jalur, DoseModeStr(res.mode), DoseEndStr(res.end_reason),
+             res.target_liters * 1000.0f, res.est_dosed_liters * 1000.0f,
+             (unsigned long)res.duration_ms, res.rate_lps,
+             res.vol_start_liters, res.vol_end_liters,
+             res.dist_start_cm, res.dist_end_cm);
+    App_SendLine(doneMsg);
 }
 
 void App_TaskIrrigation_Run(void) {
     static uint16_t last_slot_minute      = 0xFFFFU;
-    static uint8_t  is_waiting_absorption = 0;
-    static uint32_t time_start_absorption = 0;
+    static uint8_t  nutrient_pending      = 0U;
+    static uint8_t  is_waiting_absorption = 0U;
+    static uint32_t time_start_absorption = 0UL;
+    static uint8_t  has_prev_dose         = 0U;
+    static float    vmc_before_dose       = 0.0f;
+    static float    last_dosed_vol        = 0.0f;
 
     Actuator_StopAll();
 
@@ -416,93 +589,123 @@ void App_TaskIrrigation_Run(void) {
 
         g_SysState.dynamic_sp = Fertigation_ComputeDynamicSP(g_SysState.current_vpd);
 
+        if (s_doseTestReq.pending) {
+            DoseTestReq_t req = s_doseTestReq;
+            strcpy(g_SysState.status_mesin, "TEST_DOSE_BUSY");
+            s_doseTestReq.pending          = 0U;
+            is_waiting_absorption          = 0U;
+            g_SysState.dwell_remaining_sec = 0U;
+            Run_DoseTest(&req);
+            osDelay(100);
+            continue;
+        }
+
         uint16_t minute_of_day = (uint16_t)((uint16_t)sTime.Hours * 60U + sTime.Minutes);
         uint32_t nut_iv = g_Params.nutrient_interval_min;
         if (nut_iv < 1U) nut_iv = 30U;
 
-        /* ========================================================
-         * RULE 1: TRIGGER NUTRISI AB MIX + SIRKULASI + DISTRIBUSI
-         *         (tiap g_Params.nutrient_interval_min menit, berbasis menit-dalam-hari)
-         * ======================================================== */
-        bool nut_due = g_SysState.is_auto_mode &&
-                       !Fault_InCooldown() &&
-                       ((minute_of_day % nut_iv) == 0U) &&
-                       (minute_of_day != last_slot_minute);
-
-        if (nut_due || g_SysState.flag_manual_nutrisi) {
-            bool manual = (g_SysState.flag_manual_nutrisi != 0U);
+        /* Tandai kebutuhan nutrisi saat jadwal tercapai; eksekusi menunggu tanah butuh air */
+        if (g_SysState.is_auto_mode &&
+            ((minute_of_day % nut_iv) == 0U) &&
+            (minute_of_day != last_slot_minute)) {
             last_slot_minute = minute_of_day;
-            g_SysState.latch_nutrient_event = 1;
-
-            /* Jika tandon mixing kosong, racik Air + Nutrisi A + Nutrisi B terlebih dahulu */
-            bool need_refill = Sensors_IsTankEmpty();
-            float fill_air   = need_refill ? g_SysState.recipe_air_L   : 0.0f;
-            float fill_a     = need_refill ? g_SysState.recipe_nut_a_L : 0.0f;
-            float fill_b     = need_refill ? g_SysState.recipe_nut_b_L : 0.0f;
-
-            bool ok = Fertigation_RunCycle(fill_air, fill_a, fill_b, g_SysState.recipe_out_L);
-
-            if (manual) {
-                const char *ack = ok
-                    ? "{\"type\":\"ack\",\"node\":\"SOGA-CTRL-01\",\"status\":\"DONE\",\"keterangan\":\"Siram Nutrisi AB Sukses\"}\n"
-                    : "{\"type\":\"ack\",\"node\":\"SOGA-CTRL-01\",\"status\":\"ERROR\",\"keterangan\":\"Aliran Mampet atau Tandon Kosong\"}\n";
-                HAL_UART_Transmit(&huart2, (uint8_t *)ack, strlen(ack), 100);
-                g_SysState.flag_manual_nutrisi = 0;
-            }
-
-            if (ok) {
-                strcpy(g_SysState.status_mesin, is_waiting_absorption ? "WAIT_ABSORPTION" : "STANDBY");
-            } else if (!manual) {
-                Fault_StartCooldown();
-            }
+            nutrient_pending = 1U;
         }
 
-        /* ========================================================
-         * RULE 2: TRIGGER PENYIRAMAN BERBASIS VMC & VPD (DWELL TIME)
-         * ======================================================== */
-        /* Perintah manual "siram":1 langsung mem-bypass masa tunggu resapan (Dwell Time) */
-        if (g_SysState.flag_manual_air) {
-            is_waiting_absorption          = 0;
-            g_SysState.dwell_remaining_sec = 0;
+        bool is_manual_nut = (g_SysState.flag_manual_nutrisi != 0U);
+        bool is_manual_air = (g_SysState.flag_manual_air != 0U);
+
+        if (is_manual_nut || is_manual_air) {
+            is_waiting_absorption          = 0U;
+            g_SysState.dwell_remaining_sec = 0U;
         }
 
         if (is_waiting_absorption) {
             uint32_t elapsed_ms = osKernelSysTick() - time_start_absorption;
             if (elapsed_ms >= g_Params.dwell_time_ms) {
-                is_waiting_absorption          = 0;
-                g_SysState.dwell_remaining_sec = 0;
+                is_waiting_absorption          = 0U;
+                g_SysState.dwell_remaining_sec = 0U;
                 strcpy(g_SysState.status_mesin, "STANDBY");
-                printf("[IRIGASI] Masa resapan selesai, siap evaluasi sensor kembali.\n");
+
+                if (has_prev_dose && Fertigation_HasMoistureData() && g_Params.liter_per_pct > 0.01f) {
+                    float delta_vmc = Fertigation_GetMoisturePV() - vmc_before_dose;
+                    if (delta_vmc >= 1.0f && last_dosed_vol > 0.0f) {
+                        float measured = last_dosed_vol / delta_vmc;
+                        float updated  = (0.8f * g_Params.liter_per_pct) + (0.2f * measured);
+                        if (updated < 0.1f)  updated = 0.1f;
+                        if (updated > 10.0f) updated = 10.0f;
+                        g_Params.liter_per_pct = updated;
+                    }
+                }
+                has_prev_dose = 0U;
             } else {
                 g_SysState.dwell_remaining_sec = (uint16_t)((g_Params.dwell_time_ms - elapsed_ms) / 1000UL);
             }
         } else {
-            g_SysState.dwell_remaining_sec = 0;
+            g_SysState.dwell_remaining_sec = 0U;
+
+            float pv_now    = Fertigation_GetMoisturePV();
+            float error_pct = g_SysState.dynamic_sp - pv_now;
             float threshold = g_SysState.dynamic_sp - g_Params.deadband_pct;
 
-            /* Fail-safe: tanpa data VMC online, jangan menyiram otomatis berdasarkan nilai basi */
             bool moisture_valid = (!g_Params.vmc_failsafe) || Fertigation_HasMoistureData();
             bool auto_due = g_SysState.is_auto_mode && moisture_valid && !Fault_InCooldown() &&
-                            (Fertigation_GetMoisturePV() < threshold);
+                            (pv_now < threshold);
 
-            if (auto_due || g_SysState.flag_manual_air) {
-                bool manual = (g_SysState.flag_manual_air != 0U);
+            if (is_manual_nut || is_manual_air || auto_due) {
+                bool manual        = (is_manual_nut || is_manual_air);
+                bool with_nutrient = is_manual_nut || (auto_due && (nutrient_pending != 0U));
 
-                g_SysState.latch_dosing_event = 1;
-                float topup_air = Sensors_IsTankEmpty() ? g_SysState.recipe_air_L : 0.0f;
+                g_SysState.latch_nutrient_event = with_nutrient ? 1U : 0U;
+                g_SysState.latch_dosing_event   = with_nutrient ? 0U : 1U;
 
-                bool ok = Fertigation_RunCycle(topup_air, 0.0f, 0.0f, g_SysState.recipe_out_L);
+                float target_vol = Fertigation_CalcWaterVolume(error_pct);
+
+                Sensors_UpdateTankKalman();
+                float min_safe = ((g_Params.tank_height_cm - g_Params.tank_empty_dist_cm) * g_Params.tank_area_cm2) / 1000.0f;
+                if (min_safe < 0.0f) min_safe = 0.0f;
+
+                float usable_vol = g_TankKalman.volume_est_liters - min_safe;
+                if (usable_vol < 0.0f) usable_vol = 0.0f;
+
+                float fill_air = (target_vol > usable_vol) ? (target_vol - usable_vol) : 0.0f;
+                float fill_a   = 0.0f;
+                float fill_b   = 0.0f;
+
+                if (with_nutrient) {
+                    float base_air = (g_SysState.recipe_air_L > 0.1f) ? g_SysState.recipe_air_L : target_vol;
+                    float scale    = target_vol / base_air;
+                    fill_a         = g_SysState.recipe_nut_a_L * scale;
+                    fill_b         = g_SysState.recipe_nut_b_L * scale;
+                }
+
+                float vol_out = target_vol + fill_a + fill_b;
+                g_SysState.recipe_out_L = vol_out;
+
+                bool  had_vmc    = Fertigation_HasMoistureData();
+                float vmc_before = pv_now;
+
+                bool ok = Fertigation_RunCycle(fill_air, fill_a, fill_b, vol_out);
 
                 if (manual) {
                     const char *ack = ok
-                        ? "{\"type\":\"ack\",\"node\":\"SOGA-CTRL-01\",\"status\":\"DONE\",\"keterangan\":\"Siram Air Sukses\"}\n"
+                        ? (with_nutrient
+                           ? "{\"type\":\"ack\",\"node\":\"SOGA-CTRL-01\",\"status\":\"DONE\",\"keterangan\":\"Siram Nutrisi AB Sukses\"}\n"
+                           : "{\"type\":\"ack\",\"node\":\"SOGA-CTRL-01\",\"status\":\"DONE\",\"keterangan\":\"Siram Air Sukses\"}\n")
                         : "{\"type\":\"ack\",\"node\":\"SOGA-CTRL-01\",\"status\":\"ERROR\",\"keterangan\":\"Aliran Mampet atau Tandon Kosong\"}\n";
                     HAL_UART_Transmit(&huart2, (uint8_t *)ack, strlen(ack), 100);
-                    g_SysState.flag_manual_air = 0;
+                    g_SysState.flag_manual_air     = 0U;
+                    g_SysState.flag_manual_nutrisi = 0U;
                 }
 
                 if (ok) {
-                    is_waiting_absorption          = 1;
+                    if (with_nutrient) {
+                        nutrient_pending = 0U;
+                    }
+                    has_prev_dose                  = had_vmc ? 1U : 0U;
+                    vmc_before_dose                = vmc_before;
+                    last_dosed_vol                 = vol_out;
+                    is_waiting_absorption          = 1U;
                     time_start_absorption          = osKernelSysTick();
                     g_SysState.dwell_remaining_sec = (uint16_t)(g_Params.dwell_time_ms / 1000UL);
                     strcpy(g_SysState.status_mesin, "WAIT_ABSORPTION");
@@ -515,21 +718,14 @@ void App_TaskIrrigation_Run(void) {
         osDelay(1000);
     }
 }
-/* ============================================================================
- * INTERRUPT CALLBACKS (USART2 & EXTI FLOW SENSOR PB9 / PB10)
- * ============================================================================ */
+
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
-    if (GPIO_Pin == FLOW1_Pin) {          // PB9: Flow 1 (Percabangan Inlet Mixing)
-        Sensors_Flow1_ISR();
-    } else if (GPIO_Pin == FLOW2_Pin) {   // PB10: Flow 2 (Jalur Distribusi Irigasi)
-        Sensors_Flow2_ISR();
-    }
+    (void)GPIO_Pin;
 }
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     if (huart->Instance == USART2) {
         if (s_rxByte == '\r') {
-            /* Abaikan carriage return */
         } else if (s_rxByte == '\n') {
             if (s_rxIndex > 0U) {
                 s_rxIsrBuf[s_rxIndex] = '\0';

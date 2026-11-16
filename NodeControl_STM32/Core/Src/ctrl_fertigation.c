@@ -1,10 +1,3 @@
-/*
- * ctrl_fertigation.c
- *
- *  Created on: Oct 14, 2026
- *      Author: lenov
- */
-
 #include "ctrl_fertigation.h"
 #include "soga_params.h"
 #include "drv_actuator.h"
@@ -50,6 +43,18 @@ float Fertigation_ComputeDynamicSP(float vpd_kpa) {
     return sp;
 }
 
+float Fertigation_CalcWaterVolume(float error_pct) {
+    if (g_Params.liter_per_pct > 0.01f && error_pct > 0.0f) {
+        float vol = error_pct * g_Params.liter_per_pct;
+        if (vol < 0.5f) vol = 0.5f;
+        if (g_SysState.recipe_air_L > 0.5f && vol > g_SysState.recipe_air_L) {
+            vol = g_SysState.recipe_air_L;
+        }
+        return vol;
+    }
+    return (g_Params.recipe_out_l > 0.0f) ? g_Params.recipe_out_l : g_SysState.recipe_air_L;
+}
+
 float Fertigation_GetMoisturePV(void) {
     return (g_Params.vmc_mode == 1U) ? g_SysState.min_moisture : g_SysState.current_moisture;
 }
@@ -59,12 +64,11 @@ bool Fertigation_HasMoistureData(void) {
 }
 
 void Fertigation_RefreshClusterTimeouts(uint32_t now_tick) {
-    /* 1. Evaluasi timeout 30 detik pada cache Node VPD */
-    float    sum_vpd   = 0.0f;
-    float    sum_temp  = 0.0f;
-    float    sum_rh    = 0.0f;
-    uint16_t vpd_cnt   = 0U;
-    bool     vpd_exp   = false;
+    float    sum_vpd  = 0.0f;
+    float    sum_temp = 0.0f;
+    float    sum_rh   = 0.0f;
+    uint16_t vpd_cnt  = 0U;
+    bool     vpd_exp  = false;
 
     for (uint8_t i = 0U; i < VPD_CACHE_SIZE; i++) {
         if (g_SysState.vpd_cache[i].is_online) {
@@ -89,7 +93,6 @@ void Fertigation_RefreshClusterTimeouts(uint32_t now_tick) {
         }
     }
 
-    /* 2. Evaluasi timeout 30 detik pada cache Node VMC */
     float    sum_moist = 0.0f;
     float    min_moist = 100.0f;
     uint16_t vmc_cnt   = 0U;
@@ -141,7 +144,6 @@ void Fertigation_UpdateVpdNode(uint16_t node_idx, float vpd, float temp, float r
         }
     }
     if (target < 0) {
-        /* Eviksi LRU (slot dengan paket paling lama) */
         uint32_t oldest_age = 0UL;
         target = 0;
         for (uint8_t i = 0U; i < VPD_CACHE_SIZE; i++) {
@@ -195,7 +197,6 @@ void Fertigation_UpdateVmcNode(uint16_t node_idx, const float probes[5], float n
         }
     }
     if (target < 0) {
-        /* Eviksi LRU (slot dengan paket paling lama) */
         uint32_t oldest_age = 0UL;
         target = 0;
         for (uint8_t i = 0U; i < VMC_CACHE_SIZE; i++) {
@@ -226,67 +227,62 @@ void Fertigation_UpdateVmcNode(uint16_t node_idx, const float probes[5], float n
 }
 
 bool Fertigation_RunCycle(float liter_air, float liter_nut_a, float liter_nut_b, float liter_out_irigasi) {
-    Actuator_SetRGB(0, 0, 1); // Biru: Sedang beroperasi
+    Actuator_SetRGB(0, 0, 1);
 
-    /* 1. Takar Air Baku (RLY1) melewati FLOW1 */
     if (liter_air > 0.0f) {
         strcpy(g_SysState.status_mesin, "DOSING_AIR_BAKU");
         Actuator_SetInletValve(1, 0, 0);
         bool ok = Sensors_DoseFluid(FLUID_WATER, liter_air);
         Actuator_SetInletValve(0, 0, 0);
-        Sensors_UpdateTankKalman(FLUID_WATER);
+        Sensors_UpdateTankKalman();
         if (!ok) goto fault_abort;
     }
 
-    /* 2. Takar Nutrisi A (RLY2) melewati FLOW1 */
     if (liter_nut_a > 0.0f) {
         strcpy(g_SysState.status_mesin, "DOSING_NUTRISI_A");
         Actuator_SetInletValve(0, 1, 0);
         bool ok = Sensors_DoseFluid(FLUID_NUTRIENT_A, liter_nut_a);
         Actuator_SetInletValve(0, 0, 0);
-        Sensors_UpdateTankKalman(FLUID_NUTRIENT_A);
+        Sensors_UpdateTankKalman();
         if (!ok) goto fault_abort;
     }
 
-    /* 3. Takar Nutrisi B (RLY3) melewati FLOW1 */
     if (liter_nut_b > 0.0f) {
         strcpy(g_SysState.status_mesin, "DOSING_NUTRISI_B");
         Actuator_SetInletValve(0, 0, 1);
         bool ok = Sensors_DoseFluid(FLUID_NUTRIENT_B, liter_nut_b);
         Actuator_SetInletValve(0, 0, 0);
-        Sensors_UpdateTankKalman(FLUID_NUTRIENT_B);
+        Sensors_UpdateTankKalman();
         if (!ok) goto fault_abort;
     }
 
-    /* 4. Sirkulasi Homogenisasi Tanpa Aduk Manual (RLY5 + Pompa RLY6) */
     if (liter_nut_a > 0.0f || liter_nut_b > 0.0f) {
         strcpy(g_SysState.status_mesin, "MIXING_CIRCULATION");
-        printf("[MIXING] Sirkulasi homogenisasi selama %lu ms...\n", g_Params.mixing_circ_ms);
+        printf("[MIXING] Sirkulasi %lu ms...\n", g_Params.mixing_circ_ms);
         Actuator_StartMixingCirculation();
         osDelay(g_Params.mixing_circ_ms);
         Actuator_StopPumpSafe();
     }
 
-    /* 5. Distribusi Irigasi ke Lahan (RLY4 + Pompa RLY6 melewati FLOW2) */
     if (liter_out_irigasi > 0.0f) {
         if (Sensors_IsTankEmpty()) {
-            printf("[SAFETY] Tandon Mixing kosong! Batalkan penyiraman.\n");
+            printf("[SAFETY] Tandon kosong! Penyiraman dibatalkan.\n");
             goto fault_abort;
         }
         strcpy(g_SysState.status_mesin, "DISTRIBUSI_LAHAN");
         Actuator_StartIrrigationPump();
         bool ok = Sensors_DoseFluid(FLUID_IRRIGATION_MIX, liter_out_irigasi);
         Actuator_StopPumpSafe();
-        Sensors_UpdateTankKalman(FLUID_IRRIGATION_MIX);
+        Sensors_UpdateTankKalman();
         if (!ok) goto fault_abort;
     }
 
-    Actuator_SetRGB(0, 1, 0); // Hijau: Sukses & Kembali Normal
+    Actuator_SetRGB(0, 1, 0);
     return true;
 
 fault_abort:
     Actuator_StopAll();
-    Actuator_SetRGB(1, 0, 0); // Merah: Terjadi Error / Aliran Mampet
-    strcpy(g_SysState.status_mesin, "FAULT_FLOW_OR_EMPTY");
+    Actuator_SetRGB(1, 0, 0);
+    strcpy(g_SysState.status_mesin, "FAULT_TANK_EMPTY");
     return false;
 }

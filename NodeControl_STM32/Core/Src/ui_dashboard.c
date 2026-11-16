@@ -1,25 +1,3 @@
-/*
- * ui_dashboard.c
- *
- *  Created on: Oct 17, 2026
- *      Author: SOGA Capstone
- *  Description: HMI Dashboard 320x240 Ramah Petani (versi sederhana) pada
- *               LCD TFT ILI9341 dengan Differential Dirty-Checking
- *               (Zero-Flicker).
- *
- *  Tata letak:
- *    [ Header   ] nama alat | mode | jam
- *    [ Banner   ] status mesin (huruf besar) + 1 baris keterangan
- *    [ 3 Kartu  ] TANAH | AIR TANDON | UDARA  (angka besar, 1 status)
- *    [ Footer   ] jadwal pupuk berikutnya | takaran sekali siram
- *
- *  Prinsip warna (hanya 3 warna makna, sisanya netral):
- *    HIJAU  = aman / cukup
- *    KUNING = perlu perhatian (kering, air sedikit, panas)
- *    MERAH  = bahaya (air habis, pompa bermasalah)
- *    CYAN   = aksen air, abu-abu = label, putih = angka utama
- */
-
 #include "ui_dashboard.h"
 #include "soga_params.h"
 #include "drv_tft.h"
@@ -33,7 +11,6 @@
 
 extern RTC_HandleTypeDef hrtc;
 
-/* ---------------------------- Konstanta layout --------------------------- */
 #define UI_CARD_Y        78U
 #define UI_CARD_H        116U
 #define UI_CARD_W        100U
@@ -60,49 +37,38 @@ typedef enum {
     BANNER_FAULT
 } BannerKind_t;
 
-/* Cache state sebelumnya agar SPI hanya menggambar ulang elemen yang berubah */
 typedef struct {
     uint8_t  initialized;
 
-    /* Header */
     uint8_t  is_auto_mode;
     uint8_t  rtc_min;
     uint8_t  rtc_hour;
 
-    /* Banner */
     char     status_mesin[32];
     char     sub_text[52];
-    int16_t  bar_pct;            /* -1 = bar tidak sedang ditampilkan */
+    int16_t  bar_pct;
 
-    /* Kartu Tanah */
-    uint8_t  soil_state;         /* 0 = sensor mati, 1 = kering, 2 = cukup */
+    uint8_t  soil_state;
     int32_t  soil_pct;
     int32_t  soil_thresh;
 
-    /* Kartu Tandon */
-    uint8_t  tank_state;         /* 0 = ok, 1 = sedikit, 2 = habis */
+    uint8_t  tank_state;
     int32_t  tank_pct;
     int32_t  tank_vol;
     int32_t  tank_times;
 
-    /* Kartu Udara */
     int32_t  air_temp;
     int32_t  air_rh;
     uint8_t  air_band;
 
-    /* Footer */
     char     sched_text[24];
     int32_t  rec_out_deci;
 
-    /* Warna border kartu (indikator status) */
     uint16_t card_border[3];
 } UiCache_t;
 
 static UiCache_t s_cache;
 
-/* ------------------------------ Fungsi bantu ----------------------------- */
-
-/* Tulis teks dengan lebar tetap (dipad spasi) agar sisa teks lama terhapus */
 static void DrawPad(uint16_t x, uint16_t y, const char *s,
                     uint16_t fg, uint16_t bg, uint8_t scale, uint8_t chars) {
     char b[40];
@@ -113,7 +79,6 @@ static void DrawPad(uint16_t x, uint16_t y, const char *s,
     TFT_DrawString(x, y, b, fg, bg, scale);
 }
 
-/* Pemetaan status mesin -> label besar & warna banner */
 static void GetBannerStyle(const char *status,
                            const char **out_label,
                            BannerKind_t *out_kind,
@@ -155,7 +120,6 @@ static void GetBannerStyle(const char *status,
     }
 }
 
-/* Bar horizontal (dengan garis batas target opsional) */
 static void DrawHorizontalBar(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                               float pct, float marker_pct,
                               uint16_t fill_color, uint16_t bg_color, uint16_t marker_color) {
@@ -180,14 +144,12 @@ static void DrawHorizontalBar(uint16_t x, uint16_t y, uint16_t w, uint16_t h,
     }
 }
 
-/* Kerangka kartu: isi + judul kecil abu-abu */
 static void DrawCardFrame(uint16_t x, const char *title) {
     TFT_FillRect(x, UI_CARD_Y, UI_CARD_W, UI_CARD_H, TFT_COLOR_BG_CARD);
     TFT_DrawRect(x, UI_CARD_Y, UI_CARD_W, UI_CARD_H, TFT_COLOR_BORDER);
     TFT_DrawString(x + 6U, UI_CARD_Y + 6U, title, TFT_COLOR_MUTED, TFT_COLOR_BG_CARD, 1U);
 }
 
-/* Warna border kartu = indikator status (hijau/kuning/merah) */
 static void SetCardBorder(uint8_t card_idx, uint16_t x, uint16_t color) {
     if (s_cache.card_border[card_idx] != color) {
         s_cache.card_border[card_idx] = color;
@@ -195,7 +157,6 @@ static void SetCardBorder(uint8_t card_idx, uint16_t x, uint16_t color) {
     }
 }
 
-/* ---------------------------------- Init --------------------------------- */
 void UI_Dashboard_Init(void) {
     memset(&s_cache, 0xFF, sizeof(s_cache));
     s_cache.initialized     = 1U;
@@ -207,19 +168,16 @@ void UI_Dashboard_Init(void) {
     TFT_Init();
     TFT_FillScreen(TFT_COLOR_BG_MAIN);
 
-    /* 1. Header statis */
     TFT_FillRect(0U, 0U, TFT_WIDTH, 22U, TFT_COLOR_BG_HEADER);
     TFT_DrawHLine(0U, 22U, TFT_WIDTH, TFT_COLOR_BORDER);
     TFT_DrawString(6U, 7U, "SOGA SMART FARM", TFT_COLOR_CYAN, TFT_COLOR_BG_HEADER, 1U);
 
-    /* 2. Tiga kartu utama */
     DrawCardFrame(UI_CARD_X_SOIL, "TANAH");
     DrawCardFrame(UI_CARD_X_TANK, "AIR TANDON");
     DrawCardFrame(UI_CARD_X_AIR,  "UDARA");
     TFT_DrawString(UI_CARD_X_AIR + 6U, UI_CARD_Y + 74U, "KELEMBAPAN",
                    TFT_COLOR_MUTED, TFT_COLOR_BG_CARD, 1U);
 
-    /* 3. Footer */
     TFT_FillRect(UI_FOOT_L_X, UI_FOOT_Y, UI_FOOT_L_W, UI_FOOT_H, TFT_COLOR_BG_CARD);
     TFT_DrawRect(UI_FOOT_L_X, UI_FOOT_Y, UI_FOOT_L_W, UI_FOOT_H, TFT_COLOR_BORDER);
     TFT_DrawString(UI_FOOT_L_X + 6U, UI_FOOT_Y + 5U, "PUPUK BERIKUTNYA",
@@ -233,7 +191,6 @@ void UI_Dashboard_Init(void) {
     UI_Dashboard_Update();
 }
 
-/* --------------------------------- Update -------------------------------- */
 void UI_Dashboard_Update(void) {
     if (!s_cache.initialized) {
         UI_Dashboard_Init();
@@ -242,15 +199,11 @@ void UI_Dashboard_Update(void) {
 
     char buf[56];
 
-    /* Nilai bersama */
     float   thresh   = g_SysState.dynamic_sp - g_Params.deadband_pct;
     int32_t thresh_i = (int32_t)(thresh + 0.5f);
     uint16_t on_cnt  = g_SysState.vmc_online_count;
     uint8_t is_dry   = (on_cnt > 0U && Fertigation_GetMoisturePV() < thresh) ? 1U : 0U;
 
-    /* ====================================================================
-     * 1. HEADER: MODE + JAM (tanpa detik agar layar lebih tenang)
-     * ==================================================================== */
     if (s_cache.is_auto_mode != g_SysState.is_auto_mode) {
         s_cache.is_auto_mode = g_SysState.is_auto_mode;
         if (s_cache.is_auto_mode) {
@@ -262,14 +215,14 @@ void UI_Dashboard_Update(void) {
                           TFT_COLOR_DARK_AMBER, TFT_COLOR_AMBER,
                           "MANUAL", TFT_COLOR_WHITE, 1U);
         }
-        s_cache.sched_text[0] = '\0';   /* paksa refresh footer */
-        s_cache.sub_text[0]   = '\0';   /* paksa refresh keterangan banner */
+        s_cache.sched_text[0] = '\0';
+        s_cache.sub_text[0]   = '\0';
     }
 
     RTC_TimeTypeDef sTime = {0};
     RTC_DateTypeDef sDate = {0};
     HAL_RTC_GetTime(&hrtc, &sTime, RTC_FORMAT_BIN);
-    HAL_RTC_GetDate(&hrtc, &sDate, RTC_FORMAT_BIN);   /* wajib setelah GetTime */
+    HAL_RTC_GetDate(&hrtc, &sDate, RTC_FORMAT_BIN);
 
     if (sTime.Minutes != s_cache.rtc_min || sTime.Hours != s_cache.rtc_hour) {
         s_cache.rtc_min  = sTime.Minutes;
@@ -279,9 +232,6 @@ void UI_Dashboard_Update(void) {
         TFT_DrawString(260U, 7U, buf, TFT_COLOR_WHITE, TFT_COLOR_BG_HEADER, 1U);
     }
 
-    /* ====================================================================
-     * 2. BANNER STATUS (label besar + 1 baris keterangan)
-     * ==================================================================== */
     const char  *label = NULL;
     BannerKind_t kind  = BANNER_IDLE;
     uint16_t b_fill = 0, b_border = 0, b_fg = 0;
@@ -296,10 +246,9 @@ void UI_Dashboard_Update(void) {
         DrawPad(12U, 30U, label, b_fg, b_fill, 3U, 12U);
 
         s_cache.sub_text[0] = '\0';
-        s_cache.bar_pct     = -1;   /* banner digambar ulang -> bar hilang */
+        s_cache.bar_pct     = -1;
     }
 
-    /* Susun keterangan sesuai situasi */
     uint8_t  dosing_act = g_DosingProg.is_active;
     uint16_t sub_fg     = TFT_COLOR_WHITE;
     char     sub[52];
@@ -336,7 +285,6 @@ void UI_Dashboard_Update(void) {
         DrawPad(12U, 60U, sub, sub_fg, b_fill, 1U, 47U);
     }
 
-    /* Bar progres takaran hanya saat sedang menakar */
     if (dosing_act) {
         float targ = (g_DosingProg.target_liters > 0.001f) ? g_DosingProg.target_liters : 1.0f;
         float pct  = (g_DosingProg.current_liters / targ) * 100.0f;
@@ -356,9 +304,6 @@ void UI_Dashboard_Update(void) {
                      UI_BANNER_BAR_W, UI_BANNER_BAR_H, b_fill);
     }
 
-    /* ====================================================================
-     * 3. KARTU TANAH
-     * ==================================================================== */
     {
         const uint16_t cx = UI_CARD_X_SOIL;
         const uint16_t cy = UI_CARD_Y;
@@ -402,9 +347,6 @@ void UI_Dashboard_Update(void) {
         }
     }
 
-    /* ====================================================================
-     * 4. KARTU AIR TANDON
-     * ==================================================================== */
     {
         const uint16_t cx = UI_CARD_X_TANK;
         const uint16_t cy = UI_CARD_Y;
@@ -463,9 +405,6 @@ void UI_Dashboard_Update(void) {
         }
     }
 
-    /* ====================================================================
-     * 5. KARTU UDARA (suhu besar + kelembapan)
-     * ==================================================================== */
     {
         const uint16_t cx = UI_CARD_X_AIR;
         const uint16_t cy = UI_CARD_Y;
@@ -473,7 +412,7 @@ void UI_Dashboard_Update(void) {
         int32_t temp_i = (int32_t)lroundf(g_SysState.current_temp);
         int32_t rh_i   = (int32_t)lroundf(g_SysState.current_rh);
 
-        uint8_t band = 1U;   /* 0 = terlalu lembap, 1 = ideal, 2 = panas/kering */
+        uint8_t band = 1U;
         if (g_SysState.current_vpd < 0.5f) {
             band = 0U;
         } else if (g_SysState.current_vpd > 1.5f) {
@@ -505,13 +444,9 @@ void UI_Dashboard_Update(void) {
         }
     }
 
-    /* ====================================================================
-     * 6. FOOTER: JADWAL PUPUK BERIKUTNYA + TAKARAN SEKALI SIRAM
-     * ==================================================================== */
     {
         char sched[24];
         if (g_SysState.is_auto_mode) {
-            /* Pemberian nutrisi tiap g_Params.nutrient_interval_min menit (berbasis menit-dalam-hari) */
             uint32_t iv      = (g_Params.nutrient_interval_min < 1U) ? 30U : g_Params.nutrient_interval_min;
             uint32_t now_min = ((uint32_t)sTime.Hours * 60U) + sTime.Minutes;
             uint32_t nxt_min = ((now_min / iv) + 1U) * iv;
