@@ -1,0 +1,11 @@
+# Python bytecode & cache
+__pycache__/
+*.py[cod]
+
+# Local CLI test outputs
+hasil_c02/
+hasil_c03/
+tools/hasil_*/
+
+# PlatformIO build outputs
+.pio/

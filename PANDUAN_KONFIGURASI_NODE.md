@@ -7,7 +7,7 @@ Panduan ini disusun sebagai **buku saku praktis** untuk mengatur identitas node,
 ## Daftar Isi
 
 1. [Cheat Sheet (Copy-Paste Cepat)](#1-cheat-sheet-copy-paste-cepat)
-2. [3 Cara Mengirim Perintah](#2-3-cara-mengirim-perintah)
+2. [Arsitektur Komunikasi & Cara Mengirim Perintah](#2-arsitektur-komunikasi--cara-mengirim-perintah)
 3. [Pengaturan Identitas & WiFi Tiap Node](#3-pengaturan-identitas--wifi-tiap-node)
    - [3.1 Node VPD (Suhu & Kelembapan Udara)](#31-node-vpd-suhu--kelembapan-udara)
    - [3.2 Node VMC (Kelembapan Tanah)](#32-node-vmc-kelembapan-tanah)
@@ -15,7 +15,7 @@ Panduan ini disusun sebagai **buku saku praktis** untuk mengatur identitas node,
 4. [Panduan Kalibrasi Sensor (Tanpa Flash Ulang)](#4-panduan-kalibrasi-sensor-tanpa-flash-ulang)
    - [4.1 Kalibrasi Sensor Tanah (Node VMC)](#41-kalibrasi-sensor-tanah-node-vmc)
    - [4.2 Kalibrasi Ultrasonik & Tandon (Node Control)](#42-kalibrasi-ultrasonik--tandon-node-control)
-   - [4.3 Kalibrasi Flow Sensor (Node Control)](#43-kalibrasi-flow-sensor-node-control)
+   - [4.3 Pengaturan Laju Alir Valve/Pompa & Lahan (Node Control)](#43-pengaturan-laju-alir-valvepompa--lahan-node-control)
 5. [Perintah Harian & Parameter Irigasi (Node Control)](#5-perintah-harian--parameter-irigasi-node-control)
    - [5.1 Perintah Operasional Harian](#51-perintah-operasional-harian)
    - [5.2 Tuning Parameter Kontrol Otomatis](#52-tuning-parameter-kontrol-otomatis)
@@ -46,18 +46,18 @@ Semua blok JSON di bawah ini **siap di-copy-paste langsung** ke Serial Monitor (
   {"cmd":"get_cal"}
   ```
 
-### Kalibrasi Cepat Tandon & Flow (`NodeControl_STM32`)
+### Kalibrasi Cepat Tandon & Laju Alir (`NodeControl_STM32`)
 * **Simpan jarak dasar tandon (saat tandon kosong):**
   ```json
   {"cmd":"cal_tank","action":"bottom"}
   ```
-* **Mulai hitung pulsa Flow 2 (Outflow ke lahan):**
+* **Simpan batas air minimum aman pompa:**
   ```json
-  {"cmd":"cal_flow","flow":2,"action":"start"}
+  {"cmd":"cal_tank","action":"empty"}
   ```
-* **Selesai hitung Flow 2 (misal air tertampung 1.5 Liter):**
+* **Atur debit Nutrisi A & B (misal `0.015` L/detik = 15 mL/detik) & kebutuhan air lahan (`0.5` L/%):**
   ```json
-  {"cmd":"cal_flow","flow":2,"action":"finish","liters":1.5}
+  {"cmd":"set_param","rate_a":0.015,"rate_b":0.015,"l_per_pct":0.5,"save":1}
   ```
 
 ### Kontrol Irigasi Cepat (`NodeControl_STM32`)
@@ -68,15 +68,22 @@ Semua blok JSON di bawah ini **siap di-copy-paste langsung** ke Serial Monitor (
 
 ---
 
-## 2. 3 Cara Mengirim Perintah
+## 2. Arsitektur Komunikasi & Cara Mengirim Perintah
+
+Sistem SOGA Farm kini menggunakan arsitektur **Local-First Star Gateway (Opsi 1)**:
+* **`NodeVPD` & `NodeVMC` (Node Sensor Lahan)** **tidak perlu lagi koneksi ke Wi-Fi Router maupun Broker MQTT**. Sensor berkomunikasi langsung secara lokal ke **`NodeControl`** melalui protokol **ESP-NOW Broadcast + Auto-Channel Lock** (`17 dBm`, bisa dinaikkan ke `19.5 dBm` via makro `WIFI_TX_POWER_LEVEL` atau dikunci ke `802.11b Long-Range` dengan `WIFI_FORCE_11B_LONGRANGE = 1` di `config.h`).
+* **Report-by-Exception (Hemat Trafik & Anti Self-Heating):**
+  * **Node VPD (`DHT22`)**: Sampling setiap **20 detik**, kirim data tiap **60 detik** atau instan jika VPD berubah $\ge \mathbf{0.15\text{ kPa}}$.
+  * **Node VMC (`STM8` + `ESP32`)**: STM8 sampling ADC setiap **10 detik**, ESP32 kirim data tiap **3 menit (180 detik)** atau instan jika rata-rata kelembapan tanah berubah $\ge \mathbf{1.5\%}$.
+* **`NodeControl_ESP32` (Central Hub)** satu-satunya perangkat yang menghubungkan greenhouse ke **Wi-Fi Router & Broker MQTT**, sekaligus mem-forward perintah kalibrasi/konfigurasi dari MQTT ke node sensor melalui ESP-NOW.
 
 Anda bebas memilih salah satu dari 3 jalur berikut untuk mengatur node:
 
 | Metode | Kapan Digunakan? | Cara Pakai |
 | :--- | :--- | :--- |
 | **1. USB Serial** | Saat setup awal di meja kerja atau kalibrasi langsung di dekat alat. | Colok kabel USB ke ESP32 $\rightarrow$ Buka Serial Monitor (**Baudrate `115200`**, akhiran **Newline / NL & CR**) $\rightarrow$ Paste JSON lalu tekan Enter. |
-| **2. MQTT Remote** | Saat alat sudah terpasang di greenhouse dan terhubung ke WiFi. | Publish JSON ke topik `gh/<gh_id>/cmd/<node_id>` (contoh: `gh/GH-001/cmd/Soga_Tank_Node`) menggunakan aplikasi seperti **MQTT Explorer**. |
-| **3. WiFi Portal** | Saat ganti nama/password WiFi di lapangan menggunakan HP tanpa laptop. | Jika gagal konek WiFi selama 15 detik (atau tahan tombol `BOOT` 3 detik), konek ke WiFi AP **`SOGA-Setup-<NamaNode>`** (password: `sogasetup`) lalu buka **`http://192.168.4.1`**. |
+| **2. MQTT Remote** | Saat `NodeControl` sudah terhubung ke Wi-Fi & Broker. | Publish JSON ke topik `gh/<gh_id>/config/<node_id>` (otomatis diteruskan via ESP-NOW jika ditujukan ke `NodeVPD` / `NodeVMC`), atau `gh/<gh_id>/command/water/<node_num>` untuk perintah irigasi/tuning STM32. |
+| **3. WiFi Portal** | Saat ingin mengubah Wi-Fi/ID menggunakan HP tanpa laptop. | Kirim `{"cmd":"start_portal"}` di Serial $\rightarrow$ konek ke WiFi AP **`SOGA-CFG-<NodeID>`** $\rightarrow$ buka **`http://192.168.4.1`**. |
 
 ---
 
@@ -86,7 +93,7 @@ Setiap node menyimpan pengaturannya secara permanen di memori internal (**NVS ES
 
 ### 3.1 Node VPD (Suhu & Kelembapan Udara)
 
-Node VPD membaca sensor DHT22 dan mengirimkan data ke Node Control melalui **ESP-NOW** serta ke server melalui **MQTT**.
+Node VPD mengirimkan telemetri langsung ke `NodeControl` via **ESP-NOW** (cukup atur identitas & pasangan kontrolernya—tidak perlu isi SSID/password Wi-Fi di Node VPD).
 
 * **Ganti Identitas & Pasangkan ke Node Control:**
   ```json
@@ -94,41 +101,36 @@ Node VPD membaca sensor DHT22 dan mengirimkan data ke Node Control melalui **ESP
   ```
   > **Catatan:** Jika Anda memasang 2 sensor VPD di greenhouse yang sama, bedakan `node_id` dan `node_num`-nya (misal `Soga_VPD_1` dengan `node_num: 1`, dan `Soga_VPD_2` dengan `node_num: 2`), tetapi pastikan **`target_ctrl` sama** (`Soga_Tank_Node`). Node Control dan Dashboard Web akan otomatis menghitung rata-rata dari kedua sensor tersebut.
 
-* **Ganti WiFi & Broker MQTT:**
-  ```json
-  {"cmd":"set_config","wifi_ssid":"WiFi_Kebun","wifi_pass":"rahasia123","mqtt_host":"broker.hivemq.com","mqtt_port":1883}
-  ```
-
 ---
 
 ### 3.2 Node VMC (Kelembapan Tanah)
 
-Node VMC membaca 1 s.d. 5 sensor tanah melalui papan akuisisi STM8 dan mengirim rata-ratanya ke Node Control.
+Node VMC membaca 1 s.d. 5 sensor tanah melalui papan akuisisi STM8 dan mengirim rata-ratanya via **ESP-NOW** ke `NodeControl`.
 
-* **Pilih Slot Probe Tanah yang Dipasang (`sensor_mask`):**
-  Agar slot yang kosong (tidak dipasangi sensor) **tidak merusak nilai rata-rata kelembapan tanah**, pilih hanya nomor slot (`1` s.d. `5`) yang benar-benar terpasang kabel sensor menggunakan array `"probes"`:
+* **Pilih Slot Probe Tanah yang Dipasang (`active_probes` / `probes`):**
+  Agar slot yang kosong (tidak dipasangi sensor) **tidak merusak nilai rata-rata kelembapan tanah**, tandai slot (`1..5`) yang benar-benar terpasang sensor (`1` = aktif, `0` = kosong):
   ```json
-  {"cmd":"set_config","probes":[1]}
+  {"cmd":"set_config","active_probes":[1,0,0,0,0]}
   ```
   Contoh jika memasang 3 sensor di slot 1, 2, dan 3:
   ```json
-  {"cmd":"set_config","probes":[1,2,3]}
+  {"cmd":"set_config","active_probes":[1,1,1,0,0]}
   ```
 
 * **Ganti Identitas & Pasangkan ke Node Control:**
   ```json
-  {"cmd":"set_config","node_id":"Soga_Soil_1","node_num":1,"gh_id":"GH-001","target_ctrl":"Soga_Tank_Node","probes":[1,2]}
+  {"cmd":"set_config","node_id":"Soga_VMC_1","node_num":3,"vmc_slot":1,"gh_id":"GH-001","target_ctrl":"Soga_Tank_Node","active_probes":[1,1,0,0,0]}
   ```
 
 ---
 
-### 3.3 Node Control (Otak Irigasi & Tandon)
+### 3.3 Node Control (Central Hub, WiFi/MQTT Gateway & Otak Irigasi)
 
-Node Control terdiri dari **ESP32** (komunikasi WiFi/MQTT/ESP-NOW) dan **STM32F401** (otak kontrol irigasi, pompa, valve, ultrasonik, flow sensor, dan layar LCD).
+Node Control terdiri dari **ESP32** (Central Hub ESP-NOW + Gateway Wi-Fi/MQTT) dan **STM32F401** (otak kontrol irigasi, pompa, valve, ultrasonik, flow sensor, dan layar LCD). Saat router mati, ESP32 otomatis **parkir di Channel 1** dengan jeda reconnect **15 detik** agar tetap menerima data sensor lokal secara *real-time*.
 
-* **Atur Identitas Node Control:**
+* **Atur Identitas, Wi-Fi & Broker MQTT (Cukup di Node Control Saja):**
   ```json
-  {"cmd":"set_config","node_id":"Soga_Tank_Node","node_num":1,"gh_id":"GH-001"}
+  {"cmd":"set_config","node_id":"Soga_Tank_Node","node_num":2,"gh_id":"GH-001","ssid":"WiFi_Kebun","pass":"rahasia123","mqtt_host":"10.21.27.83","mqtt_port":1883}
   ```
   > **Penting:** Nama `node_id` di sini harus sama persis dengan isi `target_ctrl` pada semua Node VPD dan Node VMC di greenhouse tersebut.
 
@@ -240,7 +242,7 @@ Contoh: Tandon silinder berdiameter `80 cm` ($r = 40\text{ cm}$) memiliki luas a
      ```
    * **Atau isi manual dengan meteran (misal tinggi sensor ke dasar tandon = `115 cm`):**
      ```json
-     {"cmd":"set_param","tank_height":115.0,"save":1}
+     {"cmd":"set_param","tank_h":115.0,"save":1}
      ```
 2. **Saat air berada di batas minimum aman pompa** (agar pompa tidak menghisap angin), rekam batas air habis:
    * **Otomatis dari posisi air saat ini:**
@@ -265,36 +267,34 @@ Jika bacaan jarak ultrasonik meleset beberapa cm dibanding meteran asli:
 
 ---
 
-### 4.3 Kalibrasi Flow Sensor (Node Control)
+### 4.3 Pengaturan Laju Alir Valve/Pompa & Lahan (Node Control)
 
-Node Control memiliki 3 jalur pembacaan Flow Sensor (`flow: 1`, `flow: 2`, `flow: 3`):
-* **`flow: 1`** = Jalur Pengisian Air Baku (Inlet Tandon)
-* **`flow: 2`** = Jalur Distribusi ke Lahan / Drip (Outflow Pompa Utama)
-* **`flow: 3`** = Jalur Injeksi Nutrisi A / B
+Pengisian air baku dan distribusi irigasi diukur menggunakan **perubahan volume ultrasonik (`US1`)**, sedangkan injeksi **Nutrisi A & B** (dan cadangan jika ultrasonik bermasalah) menggunakan **laju alir waktu (Liter/detik)**.
 
-#### Langkah Praktis Kalibrasi Flow Sensor (Metode Gelas Ukur / Ember Takar)
-
-1. **Mulai Penghitungan Pulsa** (contoh untuk `flow: 2` / Outflow):
+#### A. Mengukur & Mengatur Laju Alir Nutrisi A/B (`rate_a`, `rate_b`) & Air/Outflow (`rate_air`, `rate_out`)
+1. Buka jalur valve secara manual selama tepat **10 detik** dan tampung cairan ke gelas ukur.
+2. Bagi volume yang tertampung (dalam Liter) dengan **10 detik**.
+   * Contoh: tertampung `150 mL` (`0.15 Liter`) dalam `10 detik` $\rightarrow$ $\frac{0.15}{10} = \mathbf{0.015\text{ L/detik}}$.
+3. Simpan nilai laju alir tersebut ke Flash STM32:
    ```json
-   {"cmd":"cal_flow","flow":2,"action":"start"}
+   {"cmd":"set_param","rate_a":0.015,"rate_b":0.015,"rate_air":0.050,"rate_out":0.080,"save":1}
    ```
-2. **Alirkan Air & Tampung:** Nyalakan pompa/keran hingga air mengalir melewati flow sensor dan tampung ke dalam wadah takar/gelas ukur (minimal 1–2 Liter agar akurat), lalu matikan aliran.
-3. **Masukkan Volume Asli yang Tertampung:** Misalnya air di wadah takar terukur **`1.45` Liter**, kirim perintah:
-   ```json
-   {"cmd":"cal_flow","flow":2,"action":"finish","liters":1.45}
-   ```
-   STM32 otomatis menghitung konstanta **Pulsa per Liter (PPL)** baru dan menyimpannya ke Flash secara permanen!
 
-> **Cek jumlah pulsa saat air sedang mengalir (tanpa menghentikan kalibrasi):**
-> ```json
-> {"cmd":"cal_flow","flow":2,"action":"status"}
-> ```
+#### B. Mengatur Takaran Proporsional per Kelembapan Tanah (`l_per_pct`)
+* Isi `l_per_pct` dengan estimasi kebutuhan air (Liter) untuk menaikkan **$1\%$ kelembapan tanah** di seluruh greenhouse. Sistem otomatis menyesuaikan volume air (dibatasi `0.5 L` s.d. `vol_air`) dan terus mempelajari nilai nyatanya setiap selesai masa resapan:
+  ```json
+  {"cmd":"set_param","l_per_pct":0.50,"save":1}
+  ```
+* Jika ingin menonaktifkan perhitungan dinamis dan selalu memakai volume tetap `vol_out`, isi `"l_per_pct":0`:
+  ```json
+  {"cmd":"set_param","l_per_pct":0,"vol_out":1.5,"save":1}
+  ```
 
 ---
 
 ## 5. Perintah Harian & Parameter Irigasi (Node Control)
 
-Semua perintah pada bab ini dikirim ke **Node Control** (via Serial USB `NodeControl_ESP32` atau MQTT `gh/<gh_id>/cmd/<node_id>`). Setiap kali Anda meminta atau mengubah parameter, STM32 akan membalas JSON lengkap di Serial dan topik MQTT `gh/<gh_id>/params/<node_id>`.
+Semua perintah pada bab ini dikirim ke **Node Control** (via Serial USB `NodeControl_ESP32` atau MQTT `gh/<gh_id>/command/water/<node_num>`). Setiap kali Anda meminta atau mengubah parameter, STM32 akan membalas JSON lengkap di Serial dan topik MQTT `gh/<gh_id>/params/<node_id>`.
 
 ### 5.1 Perintah Operasional Harian
 
@@ -338,14 +338,17 @@ Untuk mengubah satu atau beberapa parameter sekaligus **dan langsung menyimpanny
 | **`nut_int_min`** | `1440` | `menit` | **Jadwal Interval Nutrisi** dalam mode AUTO (`1440` menit = 24 jam sekali). Jika belum waktunya nutrisi tetapi tanah kering, sistem hanya menyiram air biasa. Isi `0` jika ingin selalu menyiram dengan nutrisi. |
 | **`vmc_mode`** | `0` | `0 / 1` | Cara menggabungkan beberapa Node VMC: `0` = Rata-rata semua node tanah, `1` = Gunakan nilai terendah (paling kering / konservatif). |
 | **`vmc_failsafe`** | `70.0` | `%` | Nilai kelembapan tanah darurat jika seluruh Node VMC mati/putus komunikasi (> 5 menit), agar sistem tidak menyiram terus-menerus tanpa henti. |
-| **`fault_retry_s`** | `300` | `detik` | Jeda waktu tunggu (`300` detik = 5 menit) sebelum mencoba lagi jika terjadi error pompa/air habis. Isi `0` untuk mengunci sistem sampai ditekan manual. |
-| **`auto_boot`** | `1` | `0 / 1` | Mode awal saat STM32 baru dinyalakan: `1` = Langsung AUTO, `0` = Mulai di MANUAL. |
-| **`flow1_ppl`** | `450.0` | `pulsa/L` | Konstanta kalibrasi Flow Sensor 1 (Air Baku). |
-| **`flow2_ppl`** | `450.0` | `pulsa/L` | Konstanta kalibrasi Flow Sensor 2 (Distribusi Lahan). |
-| **`flow3_ppl`** | `450.0` | `pulsa/L` | Konstanta kalibrasi Flow Sensor 3 (Nutrisi A/B). |
-| **`tank_height`** | `120.0` | `cm` | Jarak sensor ultrasonik ke dasar tandon. |
-| **`tank_empty`** | `110.0` | `cm` | Jarak bacaan ultrasonik saat air di batas minimum aman pompa. |
-| **`tank_area`** | `5000.0` | `cm²` | Luas penampang alas tandon. |
+| **`fault_retry_s`** | `60` | `detik` | Jeda waktu tunggu sebelum mencoba lagi jika terjadi error/tandon kosong. |
+| **`timeout_s`** | `180` | `detik` | Batas waktu maksimal penakaran berbasis ultrasonik sebelum dianggap gagal. |
+| **`auto_boot`** | `0` | `0 / 1` | Mode awal saat STM32 baru dinyalakan: `1` = Langsung AUTO, `0` = Mulai di MANUAL. |
+| **`rate_air`** | `0.050` | `L/dtk` | Debit cadangan pengisian Air Baku (jika sensor ultrasonik tidak terbaca). |
+| **`rate_a`** | `0.015` | `L/dtk` | Debit laju alir penakaran Nutrisi A (`15 mL/dtk = 0.015 L/dtk`). |
+| **`rate_b`** | `0.015` | `L/dtk` | Debit laju alir penakaran Nutrisi B (`15 mL/dtk = 0.015 L/dtk`). |
+| **`rate_out`** | `0.080` | `L/dtk` | Debit cadangan pompa irigasi keluar (jika sensor ultrasonik tidak terbaca). |
+| **`tank_h`** | `30.0` | `cm` | Jarak sensor ultrasonik ke dasar tandon. |
+| **`tank_empty`** | `27.0` | `cm` | Jarak bacaan ultrasonik saat air di batas minimum aman pompa. |
+| **`tank_area`** | `706.86` | `cm²` | Luas penampang alas tandon. |
+| **`l_per_pct`** | `0.50` | `L/%` | Kebutuhan air (Liter) per $1\%$ defisit kelembapan tanah (diperbarui adaptif oleh EMA; isi `0` untuk memakai `vol_out` tetap). |
 
 #### Perintah Manajemen Memori Flash STM32
 * **Simpan perubahan saat ini ke Flash secara manual:**
@@ -361,23 +364,13 @@ Untuk mengubah satu atau beberapa parameter sekaligus **dan langsung menyimpanny
 
 ## 6. Daftar Topik MQTT
 
-Ganti `<gh_id>` dengan ID Greenhouse (contoh: `GH-001`) dan `<node_id>` dengan ID masing-masing node (contoh: `Soga_Tank_Node`, `Soga_Soil_1`, `Soga_VPD_1`):
+Ganti `<gh_id>` dengan ID Greenhouse (contoh: `GH-001`), `<node_id>` dengan ID node (contoh: `Soga_Tank_Node`, `Soga_VMC_1`, `Soga_VPD_1`), dan `<node_num>` dengan nomor urut node (`1`, `2`, `3`, dst.):
 
 | Arah | Topik MQTT | Isi Pesan |
 | :--- | :--- | :--- |
-| **Kirim Perintah (Anda $\rightarrow$ Node)** | `gh/<gh_id>/cmd/<node_id>` | Semua perintah JSON (`set_config`, `get_cal`, `cal_capture`, `set_param`, `siram`, dll.) |
-| **Balasan Config ESP32 (Node $\rightarrow$ Anda)** | `gh/<gh_id>/config/<node_id>` | Balasan JSON dari `get_config`, `get_cal`, `cal_capture`, `set_cal` |
-| **Balasan Parameter STM32 (Node $\rightarrow$ Anda)** | `gh/<gh_id>/params/<node_id>` | Balasan JSON dari `get_params`, `set_param`, `cal_flow`, `cal_tank`, `cal_us` |
-| **Data Telemetry Reguler** | `gh/<gh_id>/telemetry` | Data sensor berkala untuk Dashboard SOGA-Monitoring |
-| **Status Kesehatan Node** | `gh/<gh_id>/health` | Status RSSI WiFi, Uptime, dan Online/Offline (`LWT`) |
-
-Ganti `<gh_id>` dengan ID Greenhouse (contoh: `GH-001`) dan `<node_id>` dengan ID masing-masing node (contoh: `Soga_Tank_Node`, `Soga_Soil_1`, `Soga_VPD_1`):
-
-| Arah | Topik MQTT | Isi Pesan |
-| :--- | :--- | :--- |
-| **Kirim Perintah (Anda $\rightarrow$ Node)** | `gh/<gh_id>/cmd/<node_id>` | Semua perintah JSON (`set_config`, `get_cal`, `cal_capture`, `set_param`, `siram`, dll.) |
-| **Balasan Config ESP32 (Node $\rightarrow$ Anda)** | `gh/<gh_id>/config/<node_id>` | Balasan JSON dari `get_config`, `get_cal`, `cal_capture`, `set_cal` |
-| **Balasan Parameter STM32 (Node $\rightarrow$ Anda)** | `gh/<gh_id>/params/<node_id>` | Balasan JSON dari `get_params`, `set_param`, `cal_flow`, `cal_tank`, `cal_us` |
-| **Data Telemetry Reguler** | `gh/<gh_id>/telemetry` | Data sensor berkala untuk Dashboard SOGA-Monitoring |
-| **Status Kesehatan Node** | `gh/<gh_id>/health` | Status RSSI WiFi, Uptime, dan Online/Offline (`LWT`) |
+| **Perintah Irigasi & Tuning STM32 (Anda $\rightarrow$ Hub)** | `gh/<gh_id>/command/water/<node_num>` | Perintah JSON untuk STM32 (`siram`, `siram_nutrisi`, `set_param`, `get_params`, `cal_tank`, `cal_us`, dll.) |
+| **Konfigurasi & Kalibrasi Node (Anda $\rightarrow$ Hub/Sensor)** | `gh/<gh_id>/config/<node_id>` | Perintah `set_config`, `cal_capture`, `set_cal`, `get_cal`, dll. (otomatis diteruskan via ESP-NOW jika ditujukan ke node sensor) |
+| **Balasan Parameter STM32 (Hub $\rightarrow$ Anda)** | `gh/<gh_id>/params/<node_id>` | Balasan JSON dari `get_params`, `set_param`, `cal_tank`, `cal_us` |
+| **ACK Eksekusi Irigasi (Hub $\rightarrow$ Server)** | `gh/<gh_id>/command/water/<node_num>/ack` | Konfirmasi mulai/selesai siram dari STM32 |
+| **Telemetri Reguler (Sensor via Hub / Hub $\rightarrow$ Server)** | `gh/<gh_id>/node/<node_num>/telemetry` | Data telemetri VPD, VMC (di-relay Hub via ESP-NOW), dan status tandon/kontroler untuk Dashboard SOGA-Monitoring |
 
